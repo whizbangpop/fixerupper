@@ -84,7 +84,10 @@ function characterRow(c, { userId, activeId, csrf }) {
   return `<li class="character${mine ? ' mine' : ''}">
   <div><strong>${esc(c.name)}</strong>${c.id === activeId ? ' <span class="pill">playing</span>' : ''}
     <span class="muted">${mine ? 'yours' : 'another player'}</span>
-    ${c.bio ? `<p>${esc(c.bio)}</p>` : ''}</div>
+    ${c.needs_owner ? ' <span class="pill">imported, waiting for a player</span>' : ''}
+    ${c.bio ? `<p>${esc(c.bio)}</p>` : ''}
+    ${c.needs_owner && mine ? `<p class="muted">You're holding this character from an import. Hand it to its player in Discord with
+      <code>/character assign</code>.</p>` : ''}</div>
   ${mine ? `<details><summary>Edit</summary>
     <form method="post" action="/characters/${c.id}/edit" class="stack">${csrfField(csrf)}
       <label>Name <input name="name" value="${esc(c.name)}" maxlength="64" required></label>

@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS characters (
   name       TEXT NOT NULL,
   bio        TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  -- 1 for characters made by an import: they're held by whoever imported them
+  -- until they're handed to the player who really plays them.
+  needs_owner INTEGER NOT NULL DEFAULT 0,
   UNIQUE (world_id, name COLLATE NOCASE)
 );
 
@@ -87,6 +90,8 @@ function migrate(db) {
   const worldCols = db.prepare('PRAGMA table_info(worlds)').all().map((c) => c.name);
   if (!worldCols.includes('public_key')) db.exec('ALTER TABLE worlds ADD COLUMN public_key TEXT');
   if (!worldCols.includes('key_id')) db.exec('ALTER TABLE worlds ADD COLUMN key_id TEXT');
+  const charCols = db.prepare('PRAGMA table_info(characters)').all().map((c) => c.name);
+  if (!charCols.includes('needs_owner')) db.exec('ALTER TABLE characters ADD COLUMN needs_owner INTEGER NOT NULL DEFAULT 0');
 }
 
 function createRepo(db) {
@@ -132,6 +137,27 @@ function createRepo(db) {
     updateCharacter(id, { name, bio }) {
       db.prepare('UPDATE characters SET name = ?, bio = ? WHERE id = ?').run(name, bio, id);
       return repo.getCharacterById(id);
+    },
+    // Hands a character to another player. Whoever held it stops playing it, and if the
+    // new owner isn't playing anyone in this world yet, it becomes their active character.
+    reassignCharacter(id, newOwnerId) {
+      const run = db.transaction(() => {
+        const character = repo.getCharacterById(id);
+        if (!character) throw new Error(`Character ${id} not found`);
+        db.prepare('UPDATE characters SET owner_id = ?, needs_owner = 0 WHERE id = ?').run(newOwnerId, id);
+        db.prepare('DELETE FROM active_characters WHERE character_id = ? AND user_id != ?').run(id, newOwnerId);
+        if (!repo.getActiveCharacter(character.world_id, newOwnerId)) {
+          repo.setActiveCharacter(character.world_id, newOwnerId, id);
+        }
+        return repo.getCharacterById(id);
+      });
+      return run();
+    },
+    // Imported characters still held by this user, waiting to be handed to their real players.
+    listCharactersNeedingOwner(worldId, holderId) {
+      return db
+        .prepare('SELECT * FROM characters WHERE world_id = ? AND owner_id = ? AND needs_owner = 1 ORDER BY name COLLATE NOCASE')
+        .all(worldId, holderId);
     },
     // Messages already written as this character stay in the log, just untagged.
     deleteCharacter(id) {
@@ -195,6 +221,61 @@ function createRepo(db) {
       ).run(sessionId, discordMessageId, authorId, characterId, content);
     },
 
+    // Imports a channel's past messages as one ended session.
+    // Each message is { discordMessageId, authorId, characterName (or null), content, createdAt }.
+    // Messages already in this world (from an earlier import or live logging) are skipped,
+    // so importing the same channel twice is safe. New characters go to the importer,
+    // marked as needing an owner.
+    importSession({ worldId, channelId, title, importedBy, messages }) {
+      const run = db.transaction(() => {
+        const known = new Set(
+          db.prepare(
+            `SELECT m.discord_message_id AS id FROM messages m JOIN sessions s ON s.id = m.session_id
+             WHERE s.world_id = ? AND m.discord_message_id IS NOT NULL`,
+          ).all(worldId).map((r) => r.id),
+        );
+        const fresh = messages.filter((m) => m.content && !known.has(m.discordMessageId));
+        const result = { session: null, imported: fresh.length, duplicates: messages.length - fresh.length, created: [], existing: [] };
+        if (!fresh.length) return result;
+
+        const charIds = new Map(); // lower-cased name -> character id
+        for (const m of fresh) {
+          if (!m.characterName) continue;
+          const key = m.characterName.toLowerCase();
+          if (charIds.has(key)) continue;
+          let character = repo.getCharacterByName(worldId, m.characterName);
+          if (character) {
+            result.existing.push(character);
+          } else {
+            const info = db
+              .prepare('INSERT INTO characters (world_id, owner_id, name, needs_owner) VALUES (?, ?, ?, 1)')
+              .run(worldId, importedBy, m.characterName);
+            character = repo.getCharacterById(info.lastInsertRowid);
+            result.created.push(character);
+          }
+          charIds.set(key, character.id);
+        }
+
+        const info = db
+          .prepare(
+            `INSERT INTO sessions (world_id, channel_id, title, status, started_by, started_at, ended_at)
+             VALUES (?, ?, ?, 'ended', ?, ?, ?)`,
+          )
+          .run(worldId, channelId, title, importedBy, fresh[0].createdAt, fresh[fresh.length - 1].createdAt);
+        const insert = db.prepare(
+          `INSERT INTO messages (session_id, discord_message_id, author_id, character_id, content, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        );
+        for (const m of fresh) {
+          insert.run(info.lastInsertRowid, m.discordMessageId, m.authorId,
+            m.characterName ? charIds.get(m.characterName.toLowerCase()) : null, m.content, m.createdAt);
+        }
+        result.session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(info.lastInsertRowid);
+        return result;
+      });
+      return run();
+    },
+
     // Backup support: everything belonging to one world, as plain objects.
     exportWorld(worldId) {
       const world = repo.getWorldById(worldId);
@@ -220,8 +301,8 @@ function createRepo(db) {
         const charIds = new Map();
         for (const c of snapshot.characters) {
           const info = db
-            .prepare('INSERT INTO characters (world_id, owner_id, name, bio, created_at) VALUES (?, ?, ?, ?, ?)')
-            .run(world.id, c.owner_id, c.name, c.bio, c.created_at);
+            .prepare('INSERT INTO characters (world_id, owner_id, name, bio, created_at, needs_owner) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(world.id, c.owner_id, c.name, c.bio, c.created_at, c.needs_owner ? 1 : 0);
           charIds.set(c.id, info.lastInsertRowid);
         }
         for (const a of snapshot.activeCharacters) {

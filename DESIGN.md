@@ -15,7 +15,8 @@ World  (one per setting, per Discord server)
 
 - **World**: name (unique per server, case-insensitive), description.
 - **Character**: belongs to a world and a player. Each player has one *active*
-  character per world, which is what their messages get tagged with.
+  character per world, which is what their messages get tagged with. Imported
+  characters are held by the importer until handed over (`needs_owner`).
 - **Session**: tied to a channel. Only one active session per channel, but a
   world can have many sessions over time, in different channels.
 - **Message**: every non-bot message in a channel with an active session.
@@ -35,13 +36,42 @@ database is down.
 | `/character create world name [bio]` | Make a character (first one becomes active) |
 | `/character use world name` | Switch which of your characters you play |
 | `/character list world` | Everyone's characters in a world |
+| `/character assign world [name] [player]` | Hand a character to the player who plays it; leave out name or player to pick from menus |
 | `/session start world title` | Start recording this channel |
 | `/session end` | Stop recording |
 | `/session status` | What's running, and who you are playing |
+| `/session import world title [from] [limit]` | Import a roleplay already written in this channel (world creator or Manage Server) |
 | `/backup create world` | Encrypt and upload a world (Manage Server only) |
 | `/backup list [world]` | Recent backups |
 | `/backup restore id` | Paste the key in a private form; restores as a **new** world |
 | `/about` | What the bot is, with a link to its source code |
+
+## Importing an existing roleplay
+
+`/session import` reads the channel's past messages (the whole channel, or from
+a message link given in `from`; at most `limit`, default 5,000, counting back
+from the newest) and saves them as one **ended** session, so the channel is
+still free for `/session start`.
+
+- **Characters come from proxy bots.** Tupperbox, PluralKit and similar bots
+  repost what a player types through a webhook, showing the character's name
+  and picture. That per-message name (the "bot name" on the message) is the
+  character. The webhook's own name, set in channel settings, is shared by
+  every character, so it is ignored.
+- A name that matches an existing character in the world (ignoring case) is
+  tagged as that character. Other names become new characters.
+- Ordinary messages from people are kept but untagged (they may be out of
+  character). Bot messages, slash-command replies and system messages are
+  skipped. Attachments are kept as links.
+- Importing again is safe: messages already in the world are skipped.
+
+**Who owns imported characters.** Every character needs an owner, so new ones
+go to the person who ran the import, marked "waiting for a player". They
+aren't made the importer's active character. Right after the import, the bot
+privately asks the importer who plays each one (pick a character, then a
+player). `/character assign` does the same later, or in one go with `name` and
+`player`. The holder or anyone with Manage Server can hand a character over.
+The new owner starts playing it if they had no character in that world yet.
 
 ## Encryption keys (one per world)
 

@@ -70,6 +70,13 @@ the bot still serves the key links on their own.
 /backup create world:Eldoria
 ```
 
+Already have a roleplay going in a channel (for example with Tupperbox)? Run this
+in that channel to bring it in, then pick who plays each character it finds:
+
+```
+/session import world:Eldoria title:The story so far
+```
+
 ## Layout
 
 ```
@@ -82,6 +89,7 @@ src/keys.js             per-world keys and one-time links
 src/web/keyServer.js    the one-time link page, used when the dashboard is off
 src/dashboard/          the web dashboard (Express): app.js routes, views.js pages
 src/backup.js           MongoDB backup store
+src/importer.js         reads channel history for /session import
 test/                   npm test
 ```
 
