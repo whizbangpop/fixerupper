@@ -1,0 +1,21 @@
+{
+  "name": "fixerupper",
+  "version": "0.1.0",
+  "description": "Discord bot for running text roleplays across worlds and sessions, with encrypted MongoDB backups.",
+  "main": "src/index.js",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "start": "node src/index.js",
+    "deploy": "node src/deploy-commands.js",
+    "genkey": "node -e \"console.log(require('crypto').randomBytes(32).toString('base64'))\"",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10",
+    "mongodb": "^7.10.0"
+  }
+}

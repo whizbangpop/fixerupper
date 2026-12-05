@@ -1,0 +1,204 @@
+// Live roleplay data, stored in a local SQLite file.
+// SQLite is a single file on disk: no server to run, fast, and easy to back up.
+const fs = require('node:fs');
+const path = require('node:path');
+const Database = require('better-sqlite3');
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS worlds (
+  id          INTEGER PRIMARY KEY,
+  guild_id    TEXT NOT NULL,
+  name        TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (guild_id, name COLLATE NOCASE)
+);
+
+CREATE TABLE IF NOT EXISTS characters (
+  id         INTEGER PRIMARY KEY,
+  world_id   INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  owner_id   TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  bio        TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (world_id, name COLLATE NOCASE)
+);
+
+-- Which character each player is currently speaking as, per world.
+CREATE TABLE IF NOT EXISTS active_characters (
+  world_id     INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  user_id      TEXT NOT NULL,
+  character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  PRIMARY KEY (world_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id         INTEGER PRIMARY KEY,
+  world_id   INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
+  started_by TEXT NOT NULL,
+  started_at TEXT NOT NULL DEFAULT (datetime('now')),
+  ended_at   TEXT
+);
+-- At most one active session per channel.
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_session_per_channel
+  ON sessions (channel_id) WHERE status = 'active';
+
+CREATE TABLE IF NOT EXISTS messages (
+  id                 INTEGER PRIMARY KEY,
+  session_id         INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  discord_message_id TEXT,
+  author_id          TEXT NOT NULL,
+  character_id       INTEGER REFERENCES characters(id) ON DELETE SET NULL,
+  content            TEXT NOT NULL,
+  created_at         TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS messages_by_session ON messages (session_id, id);
+`;
+
+function openDatabase(file) {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new Database(file);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  db.exec(SCHEMA);
+  return createRepo(db);
+}
+
+function createRepo(db) {
+  const repo = {
+    raw: db,
+
+    // Worlds
+    createWorld({ guildId, name, description = '', createdBy }) {
+      const info = db
+        .prepare('INSERT INTO worlds (guild_id, name, description, created_by) VALUES (?, ?, ?, ?)')
+        .run(guildId, name, description, createdBy);
+      return repo.getWorldById(info.lastInsertRowid);
+    },
+    getWorldById(id) {
+      return db.prepare('SELECT * FROM worlds WHERE id = ?').get(id);
+    },
+    getWorldByName(guildId, name) {
+      return db.prepare('SELECT * FROM worlds WHERE guild_id = ? AND name = ? COLLATE NOCASE').get(guildId, name);
+    },
+    listWorlds(guildId) {
+      return db.prepare('SELECT * FROM worlds WHERE guild_id = ? ORDER BY name').all(guildId);
+    },
+
+    // Characters
+    createCharacter({ worldId, ownerId, name, bio = '' }) {
+      const info = db
+        .prepare('INSERT INTO characters (world_id, owner_id, name, bio) VALUES (?, ?, ?, ?)')
+        .run(worldId, ownerId, name, bio);
+      return db.prepare('SELECT * FROM characters WHERE id = ?').get(info.lastInsertRowid);
+    },
+    getCharacterByName(worldId, name) {
+      return db.prepare('SELECT * FROM characters WHERE world_id = ? AND name = ? COLLATE NOCASE').get(worldId, name);
+    },
+    listCharacters(worldId) {
+      return db.prepare('SELECT * FROM characters WHERE world_id = ? ORDER BY name').all(worldId);
+    },
+    setActiveCharacter(worldId, userId, characterId) {
+      db.prepare(
+        `INSERT INTO active_characters (world_id, user_id, character_id) VALUES (?, ?, ?)
+         ON CONFLICT (world_id, user_id) DO UPDATE SET character_id = excluded.character_id`,
+      ).run(worldId, userId, characterId);
+    },
+    getActiveCharacter(worldId, userId) {
+      return db
+        .prepare(
+          `SELECT c.* FROM active_characters a JOIN characters c ON c.id = a.character_id
+           WHERE a.world_id = ? AND a.user_id = ?`,
+        )
+        .get(worldId, userId);
+    },
+
+    // Sessions
+    startSession({ worldId, channelId, title, startedBy }) {
+      const info = db
+        .prepare('INSERT INTO sessions (world_id, channel_id, title, started_by) VALUES (?, ?, ?, ?)')
+        .run(worldId, channelId, title, startedBy);
+      return db.prepare('SELECT * FROM sessions WHERE id = ?').get(info.lastInsertRowid);
+    },
+    getActiveSession(channelId) {
+      return db.prepare("SELECT * FROM sessions WHERE channel_id = ? AND status = 'active'").get(channelId);
+    },
+    endSession(sessionId) {
+      db.prepare("UPDATE sessions SET status = 'ended', ended_at = datetime('now') WHERE id = ?").run(sessionId);
+    },
+    listSessions(worldId) {
+      return db
+        .prepare(
+          `SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+           FROM sessions s WHERE world_id = ? ORDER BY started_at DESC, id DESC`,
+        )
+        .all(worldId);
+    },
+
+    // Messages
+    logMessage({ sessionId, discordMessageId, authorId, characterId = null, content }) {
+      db.prepare(
+        'INSERT INTO messages (session_id, discord_message_id, author_id, character_id, content) VALUES (?, ?, ?, ?, ?)',
+      ).run(sessionId, discordMessageId, authorId, characterId, content);
+    },
+
+    // Backup support: everything belonging to one world, as plain objects.
+    exportWorld(worldId) {
+      const world = repo.getWorldById(worldId);
+      if (!world) throw new Error(`World ${worldId} not found`);
+      return {
+        world,
+        characters: db.prepare('SELECT * FROM characters WHERE world_id = ?').all(worldId),
+        activeCharacters: db.prepare('SELECT * FROM active_characters WHERE world_id = ?').all(worldId),
+        sessions: db.prepare('SELECT * FROM sessions WHERE world_id = ?').all(worldId),
+        messages: db
+          .prepare('SELECT m.* FROM messages m JOIN sessions s ON s.id = m.session_id WHERE s.world_id = ?')
+          .all(worldId),
+      };
+    },
+
+    // Restores a world as a NEW world (new ids), so it never overwrites live data.
+    // Restored sessions are marked ended so they don't clash with live channels.
+    importWorld(snapshot, { guildId, name, restoredBy }) {
+      const run = db.transaction(() => {
+        const world = repo.createWorld({ guildId, name, description: snapshot.world.description, createdBy: restoredBy });
+        const charIds = new Map();
+        for (const c of snapshot.characters) {
+          const info = db
+            .prepare('INSERT INTO characters (world_id, owner_id, name, bio, created_at) VALUES (?, ?, ?, ?, ?)')
+            .run(world.id, c.owner_id, c.name, c.bio, c.created_at);
+          charIds.set(c.id, info.lastInsertRowid);
+        }
+        for (const a of snapshot.activeCharacters) {
+          if (charIds.has(a.character_id)) repo.setActiveCharacter(world.id, a.user_id, charIds.get(a.character_id));
+        }
+        const sessionIds = new Map();
+        for (const s of snapshot.sessions) {
+          const info = db
+            .prepare(
+              `INSERT INTO sessions (world_id, channel_id, title, status, started_by, started_at, ended_at)
+               VALUES (?, ?, ?, 'ended', ?, ?, ?)`,
+            )
+            .run(world.id, s.channel_id, s.title, s.started_by, s.started_at, s.ended_at ?? s.started_at);
+          sessionIds.set(s.id, info.lastInsertRowid);
+        }
+        for (const m of snapshot.messages) {
+          db.prepare(
+            `INSERT INTO messages (session_id, discord_message_id, author_id, character_id, content, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          ).run(sessionIds.get(m.session_id), m.discord_message_id, m.author_id,
+            m.character_id == null ? null : charIds.get(m.character_id) ?? null, m.content, m.created_at);
+        }
+        return world;
+      });
+      return run();
+    },
+  };
+  return repo;
+}
+
+module.exports = { openDatabase };
