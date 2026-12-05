@@ -1,4 +1,14 @@
 const { SlashCommandBuilder, MessageFlags } = require('discord.js');
+const { issueWorldKey } = require('../keys');
+
+// The private message that hands a world's key to its creator.
+function keyMessage(world, key) {
+  return `🔑 **Your encryption key for ${world.name}**\n`
+    + `Backups of this world are locked with a key that only you will hold. Open this link to get it. `
+    + `It works **once** and expires in ${key.expiresInHours} hours:\n${key.url}\n\n`
+    + `Save the key somewhere safe, such as a password manager. fixerupper does not keep a copy, `
+    + `so without it nobody can restore this world's backups. (Key ID: \`${key.keyId}\`)`;
+}
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -9,6 +19,9 @@ module.exports = {
       s.setName('create').setDescription('Create a new world')
         .addStringOption((o) => o.setName('name').setDescription('World name').setRequired(true).setMaxLength(64))
         .addStringOption((o) => o.setName('description').setDescription('A short description').setMaxLength(1000)))
+    .addSubcommand((s) =>
+      s.setName('newkey').setDescription('Make a new encryption key for a world you created')
+        .addStringOption((o) => o.setName('name').setDescription('World name').setRequired(true)))
     .addSubcommand((s) => s.setName('list').setDescription('List the worlds in this server'))
     .addSubcommand((s) =>
       s.setName('info').setDescription('Show a world, its characters and sessions')
@@ -26,7 +39,22 @@ module.exports = {
       const world = repo.createWorld({
         guildId, name, description: interaction.options.getString('description') ?? '', createdBy: interaction.user.id,
       });
-      return interaction.reply(`🌍 Created world **${world.name}**.`);
+      const key = issueWorldKey(repo, world.id, interaction.user.id);
+      await interaction.reply(`🌍 Created world **${world.name}**.`);
+      return interaction.followUp({ content: keyMessage(world, key), flags: MessageFlags.Ephemeral });
+    }
+
+    if (sub === 'newkey') {
+      const world = repo.getWorldByName(guildId, interaction.options.getString('name'));
+      if (!world) return interaction.reply({ content: 'No world by that name.', flags: MessageFlags.Ephemeral });
+      if (world.created_by !== interaction.user.id) {
+        return interaction.reply({ content: 'Only the person who created this world can change its key.', flags: MessageFlags.Ephemeral });
+      }
+      const key = issueWorldKey(repo, world.id, interaction.user.id);
+      return interaction.reply({
+        content: `${keyMessage(world, key)}\n\n⚠️ New backups will use this new key. Older backups still need the old key.`,
+        flags: MessageFlags.Ephemeral,
+      });
     }
 
     if (sub === 'list') {

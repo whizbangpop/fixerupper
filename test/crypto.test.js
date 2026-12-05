@@ -1,26 +1,37 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const crypto = require('node:crypto');
-const { parseKey, encryptJson, decryptJson } = require('../src/crypto');
+const { generateKeyPair, keyIdOf, parsePrivateKey, sealForPublicKey, openWithPrivateKey, newToken, sealWithToken, openWithToken } = require('../src/crypto');
 
-const key = crypto.randomBytes(32);
-
-test('round-trips data', () => {
+test('a backup sealed with the public key opens with the private key', () => {
+  const pair = generateKeyPair();
+  assert.match(pair.privateKey, /^fxu1_/);
+  assert.strictEqual(pair.keyId, keyIdOf(pair.publicKey));
   const data = { hello: 'world', list: [1, 2, 3] };
-  const env = encryptJson(data, key, 'guild:1');
-  assert.ok(!env.data.includes('hello'));
-  assert.deepStrictEqual(decryptJson(env, key, 'guild:1'), data);
+  const env = sealForPublicKey(data, pair.publicKey, 'aad');
+  assert.ok(!JSON.stringify(env).includes('hello'));
+  assert.strictEqual(env.keyId, pair.keyId);
+  assert.deepStrictEqual(openWithPrivateKey(env, pair.privateKey, 'aad'), data);
 });
 
-test('rejects the wrong key, tampering, or wrong associated data', () => {
-  const env = encryptJson({ a: 1 }, key, 'guild:1');
-  assert.throws(() => decryptJson(env, crypto.randomBytes(32), 'guild:1'));
-  assert.throws(() => decryptJson(env, key, 'guild:2'));
-  const bad = Buffer.from(env.data, 'base64'); bad[0] ^= 1;
-  assert.throws(() => decryptJson({ ...env, data: bad.toString('base64') }, key, 'guild:1'));
+test('wrong key, wrong associated data, or tampering is rejected', () => {
+  const pair = generateKeyPair();
+  const env = sealForPublicKey({ a: 1 }, pair.publicKey, 'aad');
+  assert.throws(() => openWithPrivateKey(env, generateKeyPair().privateKey, 'aad'), /doesn't match/);
+  assert.throws(() => openWithPrivateKey(env, pair.privateKey, 'other'));
+  const bad = Buffer.from(env.data, 'base64url'); bad[0] ^= 1;
+  assert.throws(() => openWithPrivateKey({ ...env, data: bad.toString('base64url') }, pair.privateKey, 'aad'));
 });
 
-test('parseKey insists on 32 bytes', () => {
-  assert.throws(() => parseKey('short'));
-  assert.strictEqual(parseKey(key.toString('base64')).length, 32);
+test('private keys are validated', () => {
+  assert.throws(() => parsePrivateKey('hello'), /fxu1_/);
+  assert.throws(() => parsePrivateKey('fxu1_abc'), /damaged/);
+  assert.ok(parsePrivateKey(`  ${generateKeyPair().privateKey}\n`));
+});
+
+test('token sealing round-trips and needs the right token', () => {
+  const t = newToken();
+  const sealed = sealWithToken('secret', t, 'x');
+  assert.ok(!sealed.includes('secret'));
+  assert.strictEqual(openWithToken(sealed, t, 'x'), 'secret');
+  assert.throws(() => openWithToken(sealed, newToken(), 'x'));
 });
