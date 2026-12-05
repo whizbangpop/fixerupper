@@ -55,7 +55,7 @@ function landing() {
   return `<section class="hero">
   <img src="/static/logo-mark.svg" alt="" width="120" height="120">
   <h1>fixerupper</h1>
-  <p class="tagline">worlds, sessions and stories, all in one trolley</p>
+  <p class="tagline">worlds, characters and stories, all in one trolley</p>
   <p class="actions"><a class="button" href="/login">Log in with Discord</a>
   <a class="button secondary" href="/invite">Add to your server</a></p>
 </section>`;
@@ -85,7 +85,7 @@ ${servers.map((s) => `<section class="card">
 function characterRow(c, { userId, activeId, csrf }) {
   const mine = c.owner_id === userId;
   return `<li class="character${mine ? ' mine' : ''}">
-  <div><strong>${esc(c.name)}</strong>${c.id === activeId ? ' <span class="pill">playing</span>' : ''}
+  <div>${c.avatar_url ? `<img class="avatar" src="${esc(c.avatar_url)}" alt="" width="40" height="40" referrerpolicy="no-referrer">` : ''}<strong>${esc(c.name)}</strong>${c.id === activeId ? ' <span class="pill">playing</span>' : ''}
     <span class="muted">${mine ? 'yours' : 'another player'}</span>
     ${c.needs_owner ? ' <span class="pill">imported, waiting for a player</span>' : ''}
     ${c.bio ? `<p>${esc(c.bio)}</p>` : ''}
@@ -95,6 +95,7 @@ function characterRow(c, { userId, activeId, csrf }) {
     <form method="post" action="/characters/${c.id}/edit" class="stack">${csrfField(csrf)}
       <label>Name <input name="name" value="${esc(c.name)}" maxlength="64" required></label>
       <label>Bio <textarea name="bio" maxlength="1000" rows="3">${esc(c.bio)}</textarea></label>
+      <label>Picture link <input name="avatar" type="url" value="${esc(c.avatar_url)}" maxlength="500" placeholder="https://..."></label>
       <button>Save</button>
     </form>
     <div class="row">
@@ -105,7 +106,21 @@ function characterRow(c, { userId, activeId, csrf }) {
 </li>`;
 }
 
-function world({ world, serverName, characters, activeId, sessions, backups, canBackUp, isCreator, userId, csrf }) {
+function channelRow(c, { world, canManage, csrf }) {
+  return `<tr><td><a href="https://discord.com/channels/${esc(world.guild_id)}/${esc(c.channel_id)}">#${esc(c.name)}</a></td>
+    <td>${c.message_count}</td>
+    <td>${canManage ? `<details><summary>Change</summary>
+      <form method="post" action="/worlds/${world.id}/channels/${esc(c.channel_id)}/rename" class="row">${csrfField(csrf)}
+        <input name="name" value="${esc(c.name)}" maxlength="100" required aria-label="New name"><button class="secondary">Rename</button>
+      </form>
+      <form method="post" action="/worlds/${world.id}/channels/${esc(c.channel_id)}/delete" class="row">${csrfField(csrf)}
+        <label><input type="checkbox" name="confirm" value="yes" required> Delete it from Discord (the story stays saved)</label>
+        <button class="danger">Delete</button>
+      </form>
+    </details>` : ''}</td></tr>`;
+}
+
+function world({ world, serverName, characters, activeId, channels, canManageChannels, messageCount, backups, canBackUp, isCreator, userId, csrf }) {
   const last = backups.list[0];
   return `<p class="crumbs"><a href="/">Roleplays</a> / ${esc(serverName)}</p>
 <h1>${esc(world.name)}</h1>
@@ -115,7 +130,7 @@ function world({ world, serverName, characters, activeId, sessions, backups, can
   <h2>Backups</h2>
   ${!backups.enabled ? '<p class="muted">Backups aren\'t set up on this bot.</p>'
     : last ? `<p>Last backup: <strong>${esc(when(last.createdAt))}</strong>
-        (${last.counts.characters} characters, ${last.counts.sessions} sessions, ${last.counts.messages} messages)</p>`
+        (${last.counts.characters} characters, ${last.counts.channels ?? last.counts.sessions ?? 0} channels, ${last.counts.messages} messages)</p>`
       : '<p class="warn">This world has never been backed up.</p>'}
   ${!world.public_key ? '<p class="warn">This world has no encryption key yet, so it can\'t be backed up.</p>'
     : `<p class="muted">Encryption key ID: <code>${esc(world.key_id)}</code></p>`}
@@ -136,24 +151,34 @@ function world({ world, serverName, characters, activeId, sessions, backups, can
 
 <section class="card">
   <h2>Characters</h2>
+  <p class="muted">Messages you write in this world's channels are posted as the character you're playing.
+    Start a message with <code>//</code> or <code>((</code> to talk out of character.</p>
   ${characters.length ? `<ul class="characters">${characters.map((c) => characterRow(c, { userId, activeId, csrf })).join('')}</ul>`
     : '<p class="muted">No characters yet.</p>'}
+  ${activeId ? `<form method="post" action="/worlds/${world.id}/play-as-myself">${csrfField(csrf)}<button class="secondary">Write as myself instead</button></form>` : ''}
   <details class="new"><summary>New character</summary>
     <form method="post" action="/worlds/${world.id}/characters" class="stack">${csrfField(csrf)}
       <label>Name <input name="name" maxlength="64" required></label>
       <label>Bio <textarea name="bio" maxlength="1000" rows="3"></textarea></label>
+      <label>Picture link <input name="avatar" type="url" maxlength="500" placeholder="https://..."></label>
       <button>Create</button>
     </form>
   </details>
 </section>
 
 <section class="card">
-  <h2>Sessions</h2>
-  ${sessions.length ? `<table>
-    <thead><tr><th>Title</th><th>Status</th><th>Messages</th><th>Started</th></tr></thead>
-    <tbody>${sessions.map((s) => `<tr><td>${esc(s.title)}</td><td>${esc(s.status)}</td>
-      <td>${s.message_count}</td><td>${esc(when(s.started_at))}</td></tr>`).join('')}</tbody>
-  </table>` : '<p class="muted">No sessions yet. Start one in Discord with <code>/session start</code>.</p>'}
+  <h2>Channels</h2>
+  ${!world.category_id ? '<p class="warn">This world\'s category was deleted in Discord, so it has no channels.</p>' : ''}
+  ${channels.length ? `<table>
+    <thead><tr><th>Channel</th><th>Saved messages</th><th></th></tr></thead>
+    <tbody>${channels.map((c) => channelRow(c, { world, canManage: canManageChannels, csrf })).join('')}</tbody>
+  </table>` : '<p class="muted">No channels yet.</p>'}
+  <p class="muted">${messageCount} messages saved in this world's log.</p>
+  ${canManageChannels && world.category_id ? `<details class="new"><summary>New channel</summary>
+    <form method="post" action="/worlds/${world.id}/channels" class="row">${csrfField(csrf)}
+      <input name="name" maxlength="100" required placeholder="e.g. the-docks" aria-label="Channel name"><button>Add channel</button>
+    </form>
+  </details>` : ''}
 </section>`;
 }
 

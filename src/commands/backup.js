@@ -3,6 +3,8 @@ const {
   ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder,
 } = require('discord.js');
 
+const { restoreWorld } = require('../worldChannels');
+
 const MODAL_PREFIX = 'backup-restore:';
 
 module.exports = {
@@ -54,7 +56,7 @@ module.exports = {
         if (!world) return interaction.editReply('No world by that name.');
         const b = await backups.create(repo, world, interaction.user.id);
         return interaction.editReply(
-          `🔒 Backed up **${world.name}** (${b.counts.characters} characters, ${b.counts.sessions} sessions, ${b.counts.messages} messages).\nBackup ID: \`${b.id}\``,
+          `🔒 Backed up **${world.name}** (${b.counts.characters} characters, ${b.counts.channels ?? b.counts.sessions ?? 0} channels, ${b.counts.messages} messages).\nBackup ID: \`${b.id}\``,
         );
       }
 
@@ -84,7 +86,11 @@ module.exports = {
       const date = doc.createdAt.toISOString().slice(0, 10);
       const name = interaction.fields.getTextInputValue('name').trim() || `${doc.worldName} (restored ${date})`;
       if (repo.getWorldByName(guildId, name)) return interaction.editReply(`A world called **${name}** already exists. Try again with another name.`);
-      const world = repo.importWorld(snapshot, { guildId, name, restoredBy: interaction.user.id });
+      const { world, rebuilt } = await restoreWorld(interaction.guild, repo, snapshot, { name, restoredBy: interaction.user.id });
+      if (!rebuilt) {
+        return interaction.editReply(`♻️ Restored **${world.name}**, but I couldn't create its category and channels. `
+          + 'Give me the **Manage Channels** permission; the story and characters are saved.');
+      }
       return interaction.editReply(`♻️ Restored as new world **${world.name}**. It keeps the same encryption key.`);
     } catch (err) {
       console.error(err);

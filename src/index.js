@@ -5,6 +5,8 @@ const { createBackupStore } = require('./backup');
 const { createKeyServer } = require('./web/keyServer');
 const { startDashboard } = require('./dashboard');
 const keys = require('./keys');
+const { createProxy } = require('./proxy');
+const { syncChannel, forgetChannel } = require('./worldChannels');
 const commands = require('./commands');
 
 const repo = openDatabase(config.databasePath);
@@ -21,8 +23,8 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
-    // Needed to read message text for the session log. Turn on
-    // "Message Content Intent" in the Developer Portal under Bot.
+    // Needed to read what players write so it can be reposted as their character.
+    // Turn on "Message Content Intent" in the Developer Portal under Bot.
     GatewayIntentBits.MessageContent,
   ],
 });
@@ -40,7 +42,11 @@ client.once(Events.ClientReady, (c) => console.log(`fixerupper is online as ${c.
 client.on(Events.InteractionCreate, async (interaction) => {
   let command;
   let run;
-  if (interaction.isChatInputCommand()) {
+  if (interaction.isAutocomplete()) {
+    // Suggestions while someone is still typing a command option.
+    command = byName.get(interaction.commandName);
+    run = command?.autocomplete && (() => command.autocomplete(interaction, { repo }));
+  } else if (interaction.isChatInputCommand()) {
     command = byName.get(interaction.commandName);
     run = command && (() => command.execute(interaction, { repo, backups }));
   } else if (interaction.isModalSubmit()) {
@@ -57,25 +63,26 @@ client.on(Events.InteractionCreate, async (interaction) => {
     await run();
   } catch (err) {
     console.error(err);
+    if (interaction.isAutocomplete()) return;
     const reply = { content: 'Something went wrong running that command.', flags: MessageFlags.Ephemeral };
     if (interaction.replied || interaction.deferred) await interaction.followUp(reply).catch(() => {});
     else await interaction.reply(reply).catch(() => {});
   }
 });
 
-// Record every non-bot message posted in a channel with an active session.
+// Repost players' messages as the character they're playing in that world.
+const proxy = createProxy({ repo, botUserId: () => client.user.id });
 client.on(Events.MessageCreate, (message) => {
-  if (message.author.bot || !message.guildId || !message.content) return;
-  const session = repo.getActiveSession(message.channelId);
-  if (!session) return;
-  const character = repo.getActiveCharacter(session.world_id, message.author.id);
-  repo.logMessage({
-    sessionId: session.id,
-    discordMessageId: message.id,
-    authorId: message.author.id,
-    characterId: character?.id ?? null,
-    content: message.content,
-  });
+  proxy.handleMessage(message).catch((err) => console.error('Proxy error:', err));
+});
+
+// Keep each world's channel list in step with changes made in Discord itself
+// (e.g. someone drags a channel into or out of a world's category).
+client.on(Events.ChannelCreate, (channel) => syncChannel(repo, channel));
+client.on(Events.ChannelUpdate, (_old, channel) => syncChannel(repo, channel));
+client.on(Events.ChannelDelete, (channel) => {
+  forgetChannel(repo, channel);
+  proxy.forgetWebhook(channel.id);
 });
 
 async function shutdown() {

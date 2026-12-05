@@ -16,7 +16,7 @@ function parseMessageId(value) {
 const sqlTime = (date) => date.toISOString().slice(0, 19).replace('T', ' ');
 
 /**
- * Turns one discord.js Message into a record for repo.importSession, or null to skip it.
+ * Turns one discord.js Message into a record for repo.importMessages, or null to skip it.
  * - Webhook messages: the character is the name shown on the message (author.username).
  * - Messages from people: kept, but not tagged with a character (they may be out of character).
  * - Bots (including fixerupper), replies to slash commands, and system messages are skipped.

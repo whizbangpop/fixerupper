@@ -1,25 +1,47 @@
 # fixerupper: design
 
 Kept deliberately simple: this is for any kind of text roleplay, not a tabletop
-game, so there are no dice, stats or turn order. Just worlds, characters,
-sessions and a log of what was written.
+game, so there are no dice, stats or turn order. Just worlds, their channels,
+characters, and a log of what was written.
+
+## How a world works in Discord
+
+- **A world is a category.** `/world create` makes a category with the world's
+  name and a first channel inside it, named by whoever creates it.
+- **Every text channel in that category belongs to the world.** Add, rename and
+  delete them with `/channel` or the dashboard. Channels dragged into or out of
+  the category in Discord itself join or leave the world automatically.
+- **Players speak as characters.** `/character use` picks who you're playing.
+  From then on, anything you write in any of that world's channels is deleted
+  and reposted under the character's name and picture (through a webhook, the
+  same way Tupperbox and PluralKit work). Your character follows you between
+  that world's channels, but not into another world: each world remembers its
+  own choice.
+- **Out of character:** start a message with `//` or `((` and it's left alone.
+  `/character off` goes back to writing as yourself.
+- **The log:** every reposted message is saved with its channel and character.
+  That log is what backups contain. Out-of-character messages, and messages
+  from people not playing a character, are not saved.
 
 ## Data model (local SQLite file)
 
 ```
-World  (one per setting, per Discord server)
- ├── Character  (owned by a player; name + bio)
- └── Session    (one run of play in one channel; active or ended)
-      └── Message  (author, character they were playing, text, time)
+World  (one per setting, per Discord server; linked to its category)
+ ├── Channel    (a text channel in the world's category)
+ ├── Character  (owned by a player; name, bio, picture)
+ └── Message    (channel, author, character, text, time)
 ```
 
-- **World**: name (unique per server, case-insensitive), description.
-- **Character**: belongs to a world and a player. Each player has one *active*
-  character per world, which is what their messages get tagged with. Imported
-  characters are held by the importer until handed over (`needs_owner`).
-- **Session**: tied to a channel. Only one active session per channel, but a
-  world can have many sessions over time, in different channels.
-- **Message**: every non-bot message in a channel with an active session.
+- **World**: name (unique per server, case-insensitive), description, category.
+- **Channel**: Discord is the source of truth. The saved copy lets the
+  dashboard list channels and lets a restore rebuild them by name.
+- **Character**: belongs to a world and a player. Each player has at most one
+  *active* character per world. Imported characters are held by the importer
+  until handed over (`needs_owner`).
+- **Message**: what was posted as a character, or imported from history.
+
+Databases from the earlier "sessions" version are upgraded on start: their
+messages are kept and moved to their world and channel.
 
 Why SQLite for live data: it is a single file, needs no server, and is fast.
 MongoDB is only used for backups, so the bot keeps working if the remote
@@ -27,31 +49,46 @@ database is down.
 
 ## Slash commands
 
+Commands that take an optional `world` use the world of the channel they're
+run in when it's left out.
+
 | Command | What it does |
 |---|---|
-| `/world create name [description]` | Make a world |
+| `/world create name channel [description]` | Make a world: a category plus its first channel (needs Manage Channels) |
 | `/world list` | List worlds in the server |
-| `/world info name` | Characters and recent sessions |
+| `/world info name` | Channels, characters, and who you're playing |
 | `/world newkey name` | New encryption key for a world you created |
-| `/character create world name [bio]` | Make a character (first one becomes active) |
-| `/character use world name` | Switch which of your characters you play |
-| `/character list world` | Everyone's characters in a world |
-| `/character assign world [name] [player]` | Hand a character to the player who plays it; leave out name or player to pick from menus |
-| `/session start world title` | Start recording this channel |
-| `/session end` | Stop recording |
-| `/session status` | What's running, and who you are playing |
-| `/session import world title [from] [limit]` | Import a roleplay already written in this channel (world creator or Manage Server) |
+| `/channel add name [world]` | Add a channel to a world |
+| `/channel rename name [channel]` | Rename a world channel (default: this one) |
+| `/channel delete [channel]` | Delete a world channel, after a confirm button. Its story stays in the log |
+| `/channel import [from] [limit]` | Save a roleplay already written in this channel to the world's log |
+| `/character use name [world]` | Switch to one of your characters (suggests yours as you type) |
+| `/character off [world]` | Write as yourself again |
+| `/character create name [bio] [avatar] [world]` | Make a character (your first becomes active) |
+| `/character edit name [bio] [avatar] [world]` | Change a bio or picture |
+| `/character list [world]` | Everyone's characters in a world |
+| `/character assign [name] [player] [world]` | Hand a character to the player who plays it |
 | `/backup create world` | Encrypt and upload a world (Manage Server only) |
 | `/backup list [world]` | Recent backups |
-| `/backup restore id` | Paste the key in a private form; restores as a **new** world |
+| `/backup restore id` | Paste the key in a private form; restores as a **new** world with a new category and channels |
 | `/about` | What the bot is, with a link to its source code |
+
+Channel changes are for the world's creator or anyone with Manage Channels.
+
+## Permissions the bot needs
+
+View Channels, Send Messages, Read Message History, **Manage Channels**
+(categories and channels), **Manage Webhooks** (posting as characters),
+**Manage Messages** (removing the original message) and Attach Files. The
+install link asks for exactly these. A server that added the bot earlier
+needs to grant the new ones, or re-add the bot with the new link.
 
 ## Importing an existing roleplay
 
-`/session import` reads the channel's past messages (the whole channel, or from
-a message link given in `from`; at most `limit`, default 5,000, counting back
-from the newest) and saves them as one **ended** session, so the channel is
-still free for `/session start`.
+Drag the old channel into the world's category, then run `/channel import` in
+it. It reads the channel's past messages (the whole channel, or from a message
+link given in `from`; at most `limit`, default 5,000, counting back from the
+newest) and saves them to the world's log.
 
 - **Characters come from proxy bots.** Tupperbox, PluralKit and similar bots
   repost what a player types through a webhook, showing the character's name
@@ -104,7 +141,7 @@ backups: server ID, world name, key ID, who made it, when, and counts.
 To restore, `/backup restore` opens a pop-up form where the key is pasted.
 Only the person using it sees the form (slash command options are visible to
 others, so keys never go there). A restore always creates a new world, which
-keeps the same key. The ciphertext is tied to the key, not the server, so a
+keeps the same key, and gets a fresh category with channels named as before. The ciphertext is tied to the key, not the server, so a
 backup can be restored into a different server.
 
 Code: `src/crypto.js` (the maths), `src/keys.js` (keys and one-time links,

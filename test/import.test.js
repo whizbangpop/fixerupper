@@ -47,12 +47,10 @@ test('importing creates characters for the importer, skips duplicates, and reuse
     msg({ username: 'Mira', webhookId: 'w1', content: 'three' }),
   ].map(toImportRecord);
 
-  const r = repo.importSession({ worldId: world.id, channelId: 'c1', title: 'Old times', importedBy: 'u1', messages });
+  const r = repo.importMessages({ worldId: world.id, channelId: 'c1', importedBy: 'u1', messages });
   assert.strictEqual(r.imported, 4);
   assert.deepStrictEqual(r.created.map((c) => c.name), ['Mira']);
   assert.deepStrictEqual(r.existing.map((c) => c.id), [bram.id], 'matched case-insensitively');
-  assert.strictEqual(r.session.status, 'ended');
-  assert.strictEqual(repo.getActiveSession('c1'), undefined, 'channel stays free for a live session');
 
   const mira = repo.getCharacterByName(world.id, 'Mira');
   assert.strictEqual(mira.owner_id, 'u1');
@@ -63,16 +61,16 @@ test('importing creates characters for the importer, skips duplicates, and reuse
   const log = repo.exportWorld(world.id).messages;
   assert.deepStrictEqual(log.map((m) => m.character_id), [mira.id, bram.id, null, mira.id]);
 
-  const again = repo.importSession({ worldId: world.id, channelId: 'c1', title: 'Again', importedBy: 'u1', messages });
-  assert.strictEqual(again.session, null);
+  const again = repo.importMessages({ worldId: world.id, channelId: 'c1', importedBy: 'u1', messages });
+  assert.strictEqual(again.imported, 0);
   assert.strictEqual(again.duplicates, 4);
 });
 
 test('handing a character over', () => {
   const repo = openDatabase(':memory:');
   const world = repo.createWorld({ guildId: 'g1', name: 'Eldoria', createdBy: 'u1' });
-  const { created } = repo.importSession({
-    worldId: world.id, channelId: 'c1', title: 'T', importedBy: 'u1',
+  const { created } = repo.importMessages({
+    worldId: world.id, channelId: 'c1', importedBy: 'u1',
     messages: [msg({ username: 'Mira', webhookId: 'w' }), msg({ username: 'Bram', webhookId: 'w' })].map(toImportRecord),
   });
   assert.strictEqual(repo.listCharactersNeedingOwner(world.id, 'u1').length, 2);
@@ -121,7 +119,7 @@ test('the "who plays these?" menus hand characters over', async () => {
   const character = require('../src/commands/character');
   const repo = openDatabase(':memory:');
   const world = repo.createWorld({ guildId: 'g1', name: 'Eldoria', createdBy: 'u1' });
-  repo.importSession({ worldId: world.id, channelId: 'c1', title: 'T', importedBy: 'u1',
+  repo.importMessages({ worldId: world.id, channelId: 'c1', importedBy: 'u1',
     messages: [msg({ username: 'Mira', webhookId: 'w' })].map(toImportRecord) });
   const prompt = character.assignPrompt(repo, world, 'u1');
   const menu = prompt.components[0].toJSON().components[0];

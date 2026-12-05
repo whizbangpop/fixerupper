@@ -3,7 +3,18 @@ const {
   ActionRowBuilder, StringSelectMenuBuilder, UserSelectMenuBuilder,
 } = require('discord.js');
 
+const { resolveWorld, suggestWorlds, worldOption } = require('./shared');
+const { worldForChannel } = require('../worldChannels');
+
 const COMPONENT_PREFIX = 'char-assign:';
+
+// Character pictures are links to an image. Discord attachment links expire, so ask for a lasting one.
+function cleanAvatar(value) {
+  if (!value) return null;
+  const url = value.trim();
+  if (!/^https:\/\/\S+$/i.test(url) || url.length > 500) throw new Error('The picture must be an https:// link to an image.');
+  return url;
+}
 
 // Who may hand a character to someone else: whoever holds it now, or a Manage Server member.
 const canAssign = (interaction, character) =>
@@ -38,61 +49,114 @@ function playerPrompt(character) {
   };
 }
 
-const worldOption = (o) => o.setName('world').setDescription('World name').setRequired(true);
+const nameOption = (description = 'Character name') =>
+  (o) => o.setName('name').setDescription(description).setRequired(true).setAutocomplete(true);
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('character')
-    .setDescription('Create and pick the characters you play')
+    .setDescription('Create characters and choose who you are playing')
     .setDMPermission(false)
     .addSubcommand((s) =>
+      s.setName('use').setDescription('Switch to one of your characters; your messages in this world are posted as them')
+        .addStringOption(nameOption())
+        .addStringOption(worldOption()))
+    .addSubcommand((s) =>
+      s.setName('off').setDescription('Stop playing a character here and write as yourself')
+        .addStringOption(worldOption()))
+    .addSubcommand((s) =>
       s.setName('create').setDescription('Create a character in a world')
-        .addStringOption(worldOption)
         .addStringOption((o) => o.setName('name').setDescription('Character name').setRequired(true).setMaxLength(64))
-        .addStringOption((o) => o.setName('bio').setDescription('Who they are').setMaxLength(1000)))
+        .addStringOption((o) => o.setName('bio').setDescription('Who they are').setMaxLength(1000))
+        .addStringOption((o) => o.setName('avatar').setDescription('Link to a picture for their messages (https://...)').setMaxLength(500))
+        .addStringOption(worldOption()))
     .addSubcommand((s) =>
-      s.setName('use').setDescription('Speak as this character in that world\'s sessions')
-        .addStringOption(worldOption)
-        .addStringOption((o) => o.setName('name').setDescription('Character name').setRequired(true)))
+      s.setName('edit').setDescription('Change one of your characters')
+        .addStringOption(nameOption())
+        .addStringOption((o) => o.setName('bio').setDescription('New bio').setMaxLength(1000))
+        .addStringOption((o) => o.setName('avatar').setDescription('New picture link (https://...), or "none"').setMaxLength(500))
+        .addStringOption(worldOption()))
     .addSubcommand((s) =>
-      s.setName('list').setDescription('List characters in a world').addStringOption(worldOption))
+      s.setName('list').setDescription('List characters in a world').addStringOption(worldOption()))
     .addSubcommand((s) =>
       s.setName('assign').setDescription('Hand a character to the player who plays it (e.g. after an import)')
-        .addStringOption(worldOption)
-        .addStringOption((o) => o.setName('name').setDescription('Character name (leave out to pick from a list)'))
-        .addUserOption((o) => o.setName('player').setDescription('Who plays them'))),
+        .addStringOption((o) => o.setName('name').setDescription('Character name (leave out to pick from a list)').setAutocomplete(true))
+        .addUserOption((o) => o.setName('player').setDescription('Who plays them'))
+        .addStringOption(worldOption())),
 
   componentPrefix: COMPONENT_PREFIX,
   assignPrompt,
 
+  // Suggestions while typing: worlds for "world", and characters for "name"
+  // (your own, except for assign, which may hand over anyone's).
+  async autocomplete(interaction, { repo }) {
+    const focused = interaction.options.getFocused(true);
+    if (focused.name === 'world') return suggestWorlds(interaction, repo);
+    const worldName = interaction.options.getString('world');
+    const world = worldName ? repo.getWorldByName(interaction.guildId, worldName) : worldForChannel(repo, interaction.channel);
+    if (!world) return interaction.respond([]);
+    const typed = String(focused.value ?? '').toLowerCase();
+    const all = interaction.options.getSubcommand() === 'assign';
+    return interaction.respond(repo.listCharacters(world.id)
+      .filter((c) => (all || c.owner_id === interaction.user.id) && c.name.toLowerCase().includes(typed))
+      .slice(0, 25).map((c) => ({ name: c.name, value: c.name })));
+  },
+
   async execute(interaction, { repo }) {
     const sub = interaction.options.getSubcommand();
-    const world = repo.getWorldByName(interaction.guildId, interaction.options.getString('world'));
-    if (!world) return interaction.reply({ content: 'No world by that name.', flags: MessageFlags.Ephemeral });
+    const world = await resolveWorld(interaction, repo);
+    if (!world) return;
+    const ephemeral = (content) => interaction.reply({ content, flags: MessageFlags.Ephemeral });
 
     if (sub === 'create') {
       const name = interaction.options.getString('name').trim();
       if (repo.getCharacterByName(world.id, name)) {
         return interaction.reply({ content: `**${name}** already exists in ${world.name}.`, flags: MessageFlags.Ephemeral });
       }
+      let avatarUrl;
+      try {
+        avatarUrl = cleanAvatar(interaction.options.getString('avatar'));
+      } catch (err) {
+        return ephemeral(err.message);
+      }
       const character = repo.createCharacter({
-        worldId: world.id, ownerId: interaction.user.id, name, bio: interaction.options.getString('bio') ?? '',
+        worldId: world.id, ownerId: interaction.user.id, name, bio: interaction.options.getString('bio') ?? '', avatarUrl,
       });
       // Your first character in a world becomes your active one automatically.
-      if (!repo.getActiveCharacter(world.id, interaction.user.id)) {
-        repo.setActiveCharacter(world.id, interaction.user.id, character.id);
-      }
-      return interaction.reply(`🧑 **${character.name}** has entered **${world.name}**.`);
+      const first = !repo.getActiveCharacter(world.id, interaction.user.id);
+      if (first) repo.setActiveCharacter(world.id, interaction.user.id, character.id);
+      return interaction.reply(`🧑 **${character.name}** has entered **${world.name}**.`
+        + (first ? ' Your messages in this world will now be posted as them.' : ` Switch to them with \`/character use name:${character.name}\`.`));
     }
 
     if (sub === 'use') {
       const character = repo.getCharacterByName(world.id, interaction.options.getString('name'));
-      if (!character) return interaction.reply({ content: 'No character by that name here.', flags: MessageFlags.Ephemeral });
-      if (character.owner_id !== interaction.user.id) {
-        return interaction.reply({ content: 'That character belongs to someone else.', flags: MessageFlags.Ephemeral });
-      }
+      if (!character) return ephemeral(`You have no character by that name in **${world.name}**.`);
+      if (character.owner_id !== interaction.user.id) return ephemeral('That character belongs to someone else.');
       repo.setActiveCharacter(world.id, interaction.user.id, character.id);
-      return interaction.reply({ content: `You are now playing **${character.name}** in ${world.name}.`, flags: MessageFlags.Ephemeral });
+      return ephemeral(`🎭 You're now **${character.name}** in every channel of **${world.name}**. `
+        + 'Start a message with `//` or `((` to talk out of character.');
+    }
+
+    if (sub === 'off') {
+      repo.clearActiveCharacter(world.id, interaction.user.id);
+      return ephemeral(`You're writing as yourself in **${world.name}** now. Use \`/character use\` to pick a character again.`);
+    }
+
+    if (sub === 'edit') {
+      const character = repo.getCharacterByName(world.id, interaction.options.getString('name'));
+      if (!character || character.owner_id !== interaction.user.id) return ephemeral(`You have no character by that name in **${world.name}**.`);
+      const bio = interaction.options.getString('bio');
+      const avatar = interaction.options.getString('avatar');
+      if (bio === null && avatar === null) return ephemeral('Give a new bio or avatar to change.');
+      let avatarUrl;
+      try {
+        avatarUrl = avatar === null ? undefined : avatar.trim().toLowerCase() === 'none' ? null : cleanAvatar(avatar);
+      } catch (err) {
+        return ephemeral(err.message);
+      }
+      repo.updateCharacter(character.id, { bio: bio ?? undefined, avatarUrl });
+      return ephemeral(`Saved **${character.name}**.`);
     }
 
     if (sub === 'list') {
