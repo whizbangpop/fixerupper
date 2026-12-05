@@ -8,7 +8,6 @@
   "scripts": {
     "start": "node src/index.js",
     "deploy": "node src/deploy-commands.js",
-    "genkey": "node -e \"console.log(require('crypto').randomBytes(32).toString('base64'))\"",
     "test": "node --test test/*.test.js"
   },
   "engines": {

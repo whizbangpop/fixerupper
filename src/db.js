@@ -12,7 +12,20 @@ CREATE TABLE IF NOT EXISTS worlds (
   description TEXT NOT NULL DEFAULT '',
   created_by  TEXT NOT NULL,
   created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  public_key  TEXT,  -- the world's backup key (public half only; the creator holds the private half)
+  key_id      TEXT,  -- short fingerprint of public_key, stamped on each backup
   UNIQUE (guild_id, name COLLATE NOCASE)
+);
+
+-- One-time links that deliver a world's private key to its creator.
+-- Only a hash of the link's token is stored, and the key is encrypted with the token.
+CREATE TABLE IF NOT EXISTS key_deliveries (
+  token_hash TEXT PRIMARY KEY,
+  world_id   INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL,
+  sealed     TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  expires_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS characters (
@@ -65,7 +78,15 @@ function openDatabase(file) {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA);
+  migrate(db);
   return createRepo(db);
+}
+
+// Adds columns that newer versions introduced to databases made by older ones.
+function migrate(db) {
+  const worldCols = db.prepare('PRAGMA table_info(worlds)').all().map((c) => c.name);
+  if (!worldCols.includes('public_key')) db.exec('ALTER TABLE worlds ADD COLUMN public_key TEXT');
+  if (!worldCols.includes('key_id')) db.exec('ALTER TABLE worlds ADD COLUMN key_id TEXT');
 }
 
 function createRepo(db) {
@@ -84,6 +105,9 @@ function createRepo(db) {
     },
     getWorldByName(guildId, name) {
       return db.prepare('SELECT * FROM worlds WHERE guild_id = ? AND name = ? COLLATE NOCASE').get(guildId, name);
+    },
+    setWorldKey(worldId, publicKey, keyId) {
+      db.prepare('UPDATE worlds SET public_key = ?, key_id = ? WHERE id = ?').run(publicKey, keyId, worldId);
     },
     listWorlds(guildId) {
       return db.prepare('SELECT * FROM worlds WHERE guild_id = ? ORDER BY name').all(guildId);
@@ -186,11 +210,13 @@ function createRepo(db) {
       };
     },
 
-    // Restores a world as a NEW world (new ids), so it never overwrites live data.
+    // Restores a world as a NEW world (in any server) (new ids), so it never overwrites live data.
     // Restored sessions are marked ended so they don't clash with live channels.
     importWorld(snapshot, { guildId, name, restoredBy }) {
       const run = db.transaction(() => {
         const world = repo.createWorld({ guildId, name, description: snapshot.world.description, createdBy: restoredBy });
+        // Keep the same key, so the creator's existing private key still opens future backups.
+        if (snapshot.world.public_key) repo.setWorldKey(world.id, snapshot.world.public_key, snapshot.world.key_id);
         const charIds = new Map();
         for (const c of snapshot.characters) {
           const info = db

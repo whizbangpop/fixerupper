@@ -2,22 +2,22 @@ const { Client, GatewayIntentBits, Events, MessageFlags } = require('discord.js'
 const config = require('./config');
 const { openDatabase } = require('./db');
 const { createBackupStore } = require('./backup');
-const { parseKey } = require('./crypto');
+const { createKeyServer } = require('./web/keyServer');
 const commands = require('./commands');
 
 const repo = openDatabase(config.databasePath);
 
-// Backups are optional: the bot runs without them until MONGODB_URI and BACKUP_KEY are set.
+// Backups are optional: the bot runs without them until MONGODB_URI is set.
 let backups = null;
-if (process.env.MONGODB_URI && process.env.BACKUP_KEY) {
-  backups = createBackupStore({
-    uri: process.env.MONGODB_URI,
-    dbName: config.mongoDbName,
-    key: parseKey(process.env.BACKUP_KEY),
-  });
+if (process.env.MONGODB_URI) {
+  backups = createBackupStore({ uri: process.env.MONGODB_URI, dbName: config.mongoDbName });
 } else {
-  console.warn('Backups disabled: set MONGODB_URI and BACKUP_KEY in .env to enable /backup.');
+  console.warn('Backups disabled: set MONGODB_URI in .env to enable /backup.');
 }
+
+// Serves the one-time links that hand each world's key to its creator.
+const port = Number(process.env.PORT || 3000);
+const keyServer = createKeyServer(repo).listen(port, () => console.log(`Key links served on port ${port}`));
 
 const client = new Client({
   intents: [
@@ -34,11 +34,19 @@ const byName = new Map(commands.map((c) => [c.data.name, c]));
 client.once(Events.ClientReady, (c) => console.log(`fixerupper is online as ${c.user.tag}`));
 
 client.on(Events.InteractionCreate, async (interaction) => {
-  if (!interaction.isChatInputCommand()) return;
-  const command = byName.get(interaction.commandName);
-  if (!command) return;
+  let command;
+  let run;
+  if (interaction.isChatInputCommand()) {
+    command = byName.get(interaction.commandName);
+    run = command && (() => command.execute(interaction, { repo, backups }));
+  } else if (interaction.isModalSubmit()) {
+    // Pop-up forms are routed by the start of their custom ID, e.g. "backup-restore:".
+    command = commands.find((c) => c.modalPrefix && interaction.customId.startsWith(c.modalPrefix));
+    run = command && (() => command.handleModal(interaction, { repo, backups }));
+  }
+  if (!run) return;
   try {
-    await command.execute(interaction, { repo, backups });
+    await run();
   } catch (err) {
     console.error(err);
     const reply = { content: 'Something went wrong running that command.', flags: MessageFlags.Ephemeral };
@@ -64,6 +72,7 @@ client.on(Events.MessageCreate, (message) => {
 
 async function shutdown() {
   console.log('Shutting down...');
+  keyServer.close();
   await client.destroy();
   if (backups) await backups.close();
   repo.raw.close();

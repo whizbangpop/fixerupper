@@ -1,8 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const crypto = require('node:crypto');
 const { openDatabase } = require('../src/db');
-const { encryptJson, decryptJson } = require('../src/crypto');
+const { generateKeyPair, sealForPublicKey, openWithPrivateKey } = require('../src/crypto');
 
 test('worlds, characters, sessions and messages; export + encrypted restore', () => {
   const repo = openDatabase(':memory:');
@@ -19,15 +18,30 @@ test('worlds, characters, sessions and messages; export + encrypted restore', ()
   repo.endSession(session.id);
   assert.strictEqual(repo.getActiveSession('c1'), undefined);
 
-  const key = crypto.randomBytes(32);
-  const snapshot = decryptJson(encryptJson(repo.exportWorld(world.id), key, 'x'), key, 'x');
+  const pair = generateKeyPair();
+  repo.setWorldKey(world.id, pair.publicKey, pair.keyId);
+  const snapshot = openWithPrivateKey(sealForPublicKey(repo.exportWorld(world.id), pair.publicKey, 'x'), pair.privateKey, 'x');
   const restored = repo.importWorld(snapshot, { guildId: 'g1', name: 'Eldoria (restored)', restoredBy: 'u2' });
+  assert.strictEqual(repo.getWorldById(restored.id).key_id, pair.keyId, 'restored world keeps its key');
   const out = repo.exportWorld(restored.id);
   assert.strictEqual(out.characters[0].name, 'Mira');
   assert.strictEqual(out.messages[0].content, 'Hello!');
   assert.strictEqual(out.messages[0].character_id, out.characters[0].id);
   assert.strictEqual(repo.getActiveCharacter(restored.id, 'u1').name, 'Mira');
   assert.strictEqual(repo.listWorlds('g1').length, 2, 'original world untouched');
+});
+
+test('older databases get the new key columns', () => {
+  const os = require('node:os'); const path = require('node:path'); const fs = require('node:fs');
+  const Database = require('better-sqlite3');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fxu-')), 'old.db');
+  const old = new Database(file);
+  old.exec("CREATE TABLE worlds (id INTEGER PRIMARY KEY, guild_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))");
+  old.close();
+  const repo = openDatabase(file);
+  const w = repo.createWorld({ guildId: 'g', name: 'W', createdBy: 'u' });
+  repo.setWorldKey(w.id, 'pk', 'kid');
+  assert.strictEqual(repo.getWorldById(w.id).key_id, 'kid');
 });
 
 test('every slash command builds valid JSON', () => {

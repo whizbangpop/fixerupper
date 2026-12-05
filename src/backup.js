@@ -1,14 +1,21 @@
 // Encrypted backups to a remote MongoDB.
-// Each backup is one document in the "backups" collection. Only metadata needed to
-// list backups (guild, world name, time, counts) is stored in the clear; the actual
-// roleplay content is inside the encrypted "payload".
+// Each backup is one document in the "backups" collection. Only what's needed to
+// list backups (server, world name, time, counts, key fingerprint) is stored in
+// the clear; the roleplay content is inside the encrypted "payload", which only
+// the world's private key (held by its creator) can open.
 const { MongoClient, ObjectId } = require('mongodb');
-const { encryptJson, decryptJson } = require('./crypto');
+const { sealForPublicKey, openWithPrivateKey } = require('./crypto');
 
-// The associated data ties a payload to the guild it came from.
-const aadFor = (guildId) => `roleplay-backup:${guildId}`;
+// Binds a payload to the key it was made for. Deliberately not tied to a server,
+// so a backup can be restored into a different server.
+const aadFor = (keyId) => `fixerupper-backup:${keyId}`;
 
-function createBackupStore({ uri, dbName, key }) {
+// Pure helper: decrypt a backup document with a pasted private key.
+function decryptBackup(doc, privateKey) {
+  return openWithPrivateKey(doc.payload, privateKey, aadFor(doc.payload.keyId));
+}
+
+function createBackupStore({ uri, dbName }) {
   const client = new MongoClient(uri);
   let collection;
 
@@ -23,10 +30,14 @@ function createBackupStore({ uri, dbName, key }) {
 
   return {
     async create(repo, world, createdBy) {
+      if (!world.public_key) {
+        throw new Error(`**${world.name}** has no encryption key yet. Its creator can make one with \`/world newkey\`.`);
+      }
       const snapshot = repo.exportWorld(world.id);
       const doc = {
         guildId: world.guild_id,
         worldName: world.name,
+        keyId: world.key_id,
         createdBy,
         createdAt: new Date(),
         counts: {
@@ -34,7 +45,7 @@ function createBackupStore({ uri, dbName, key }) {
           sessions: snapshot.sessions.length,
           messages: snapshot.messages.length,
         },
-        payload: encryptJson(snapshot, key, aadFor(world.guild_id)),
+        payload: sealForPublicKey(snapshot, world.public_key, aadFor(world.key_id)),
       };
       const { insertedId } = await (await col()).insertOne(doc);
       return { id: insertedId.toString(), ...doc };
@@ -50,15 +61,21 @@ function createBackupStore({ uri, dbName, key }) {
         .toArray();
     },
 
-    async load(guildId, backupId) {
+    // guildId is the server the backup was made in.
+    async load(guildId, backupId, privateKey) {
       if (!ObjectId.isValid(backupId)) throw new Error('That is not a valid backup ID.');
       const doc = await (await col()).findOne({ _id: new ObjectId(backupId), guildId });
       if (!doc) throw new Error('No backup with that ID in this server.');
-      return { doc, snapshot: decryptJson(doc.payload, key, aadFor(guildId)) };
+      try {
+        return { doc, snapshot: decryptBackup(doc, privateKey) };
+      } catch (err) {
+        if (/fxu1_|doesn't match|damaged/.test(err.message)) throw err;
+        throw new Error('Could not decrypt that backup with this key.');
+      }
     },
 
     close: () => client.close(),
   };
 }
 
-module.exports = { createBackupStore, aadFor };
+module.exports = { createBackupStore, decryptBackup, aadFor };

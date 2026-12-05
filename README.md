@@ -20,17 +20,24 @@ You need **Node.js 20 or newer**.
    - `DISCORD_GUILD_ID` (optional): right-click your server with Developer Mode
      on, Copy Server ID. Commands then appear instantly while you test.
    - For backups: a MongoDB connection string (a free MongoDB Atlas cluster
-     works) and a key from `npm run genkey`.
+     works).
+   - `PUBLIC_URL`: the web address where the bot's one-time key links can be
+     opened. `http://localhost:3000` is fine while testing on your own computer.
 4. **Register commands**: `npm run deploy` (again whenever you change a command).
 5. **Run**: `npm start`
 
-Backups are optional: without `MONGODB_URI` and `BACKUP_KEY` the bot runs and
-`/backup` just says it isn't set up.
+Backups are optional: without `MONGODB_URI` the bot runs and `/backup` just
+says it isn't set up.
+
+Each world gets its own encryption key. Its creator receives it once, through
+a private one-time link, and fixerupper keeps no copy. See
+[DESIGN.md](DESIGN.md#encryption-keys-one-per-world).
 
 ## Try it
 
 ```
 /world create name:Eldoria description:A misty port city
+   -> open the private link and save your key
 /character create world:Eldoria name:Mira
 /session start world:Eldoria title:Arrival
 ...write some roleplay...
@@ -45,7 +52,9 @@ src/index.js            bot startup, command routing, message logging
 src/deploy-commands.js  registers slash commands with Discord
 src/commands/           one file per slash command
 src/db.js               SQLite tables and queries
-src/crypto.js           AES-256-GCM encrypt/decrypt
+src/crypto.js           encryption (X25519 + AES-256-GCM)
+src/keys.js             per-world keys and one-time links
+src/web/keyServer.js    the one-time link page
 src/backup.js           MongoDB backup store
 test/                   npm test
 ```
