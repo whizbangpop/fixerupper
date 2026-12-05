@@ -1,0 +1,202 @@
+// HTML pages for the dashboard, written as plain template strings so there is
+// no template language to learn. Anything that came from a user (names, bios,
+// descriptions) MUST go through esc() so it can't inject HTML or scripts.
+
+function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// Dates from SQLite look like "2026-12-05 17:03:00" (UTC); Mongo gives Date objects.
+function when(value) {
+  if (!value) return '';
+  const date = value instanceof Date ? value : new Date(`${String(value).replace(' ', 'T')}Z`);
+  return date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+}
+
+const csrfField = (csrf) => `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+
+function layout({ title, user, csrf, body, flash }) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>${esc(title)} · fixerupper</title>
+<link rel="icon" href="/static/logo-mark.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/"><img src="/static/logo-mark.svg" alt="" width="36" height="36"><span>fixerupper</span></a>
+  ${user ? `<nav>
+    <a href="/">Roleplays</a>
+    <a href="/restore">Restore</a>
+    <span class="who">${esc(user.globalName || user.username)}</span>
+    <form method="post" action="/logout">${csrfField(csrf)}<button class="link">Log out</button></form>
+  </nav>` : ''}
+</header>
+<main>
+${flash ? `<p class="flash ${esc(flash.kind)}">${esc(flash.text)}</p>` : ''}
+${body}
+</main>
+<footer>fixerupper is free software under the GNU AGPL v3. <a href="https://github.com/whizbangpop/fixerupper">Source code</a></footer>
+</body>
+</html>`;
+}
+
+function landing() {
+  return `<section class="hero">
+  <img src="/static/logo-mark.svg" alt="" width="120" height="120">
+  <h1>fixerupper</h1>
+  <p class="tagline">worlds, sessions and stories, all in one trolley</p>
+  <a class="button" href="/login">Log in with Discord</a>
+</section>`;
+}
+
+function home({ servers }) {
+  if (!servers.length) {
+    return `<h1>Your roleplays</h1>
+<p>fixerupper isn't in any of your servers yet, or you haven't joined one it's in.</p>`;
+  }
+  return `<h1>Your roleplays</h1>
+${servers.map((s) => `<section class="card">
+  <h2>${esc(s.name)}</h2>
+  ${s.worlds.length ? `<table>
+    <thead><tr><th>World</th><th>Characters</th><th>Yours</th><th>Created</th></tr></thead>
+    <tbody>${s.worlds.map((w) => `<tr${w.my_character_count ? ' class="mine"' : ''}>
+      <td><a href="/worlds/${w.id}">${esc(w.name)}</a></td>
+      <td>${w.character_count}</td>
+      <td>${w.my_character_count || ''}</td>
+      <td>${esc(when(w.created_at))}</td>
+    </tr>`).join('')}</tbody>
+  </table>` : '<p class="muted">No worlds yet. Make one in Discord with <code>/world create</code>.</p>'}
+</section>`).join('')}`;
+}
+
+function characterRow(c, { userId, activeId, csrf }) {
+  const mine = c.owner_id === userId;
+  return `<li class="character${mine ? ' mine' : ''}">
+  <div><strong>${esc(c.name)}</strong>${c.id === activeId ? ' <span class="pill">playing</span>' : ''}
+    <span class="muted">${mine ? 'yours' : `&lt;@${esc(c.owner_id)}&gt;`}</span>
+    ${c.bio ? `<p>${esc(c.bio)}</p>` : ''}</div>
+  ${mine ? `<details><summary>Edit</summary>
+    <form method="post" action="/characters/${c.id}/edit" class="stack">${csrfField(csrf)}
+      <label>Name <input name="name" value="${esc(c.name)}" maxlength="64" required></label>
+      <label>Bio <textarea name="bio" maxlength="1000" rows="3">${esc(c.bio)}</textarea></label>
+      <button>Save</button>
+    </form>
+    <div class="row">
+      ${c.id === activeId ? '' : `<form method="post" action="/characters/${c.id}/use">${csrfField(csrf)}<button class="secondary">Play as ${esc(c.name)}</button></form>`}
+      <form method="post" action="/characters/${c.id}/delete">${csrfField(csrf)}<button class="danger">Delete</button></form>
+    </div>
+  </details>` : ''}
+</li>`;
+}
+
+function world({ world, serverName, characters, activeId, sessions, backups, canBackUp, userId, csrf }) {
+  const last = backups.list[0];
+  return `<p class="crumbs"><a href="/">Roleplays</a> / ${esc(serverName)}</p>
+<h1>${esc(world.name)}</h1>
+<p>${world.description ? esc(world.description) : '<span class="muted">No description.</span>'}</p>
+
+<section class="card">
+  <h2>Backups</h2>
+  ${!backups.enabled ? '<p class="muted">Backups aren\'t set up on this bot.</p>'
+    : last ? `<p>Last backup: <strong>${esc(when(last.createdAt))}</strong>
+        (${last.counts.characters} characters, ${last.counts.sessions} sessions, ${last.counts.messages} messages)</p>`
+      : '<p class="warn">This world has never been backed up.</p>'}
+  ${canBackUp && backups.enabled ? `
+    <form method="post" action="/worlds/${world.id}/backups">${csrfField(csrf)}<button>Back up now</button></form>
+    ${backups.list.length ? `<table>
+      <thead><tr><th>When</th><th>Messages</th><th>Backup ID</th><th></th></tr></thead>
+      <tbody>${backups.list.map((b) => `<tr>
+        <td>${esc(when(b.createdAt))}</td><td>${b.counts.messages}</td><td><code>${esc(b._id)}</code></td>
+        <td><a href="/restore?backup=${esc(b._id)}">Restore…</a></td></tr>`).join('')}</tbody>
+    </table>` : ''}` : ''}
+</section>
+
+<section class="card">
+  <h2>Characters</h2>
+  ${characters.length ? `<ul class="characters">${characters.map((c) => characterRow(c, { userId, activeId, csrf })).join('')}</ul>`
+    : '<p class="muted">No characters yet.</p>'}
+  <details class="new"><summary>New character</summary>
+    <form method="post" action="/worlds/${world.id}/characters" class="stack">${csrfField(csrf)}
+      <label>Name <input name="name" maxlength="64" required></label>
+      <label>Bio <textarea name="bio" maxlength="1000" rows="3"></textarea></label>
+      <button>Create</button>
+    </form>
+  </details>
+</section>
+
+<section class="card">
+  <h2>Sessions</h2>
+  ${sessions.length ? `<table>
+    <thead><tr><th>Title</th><th>Status</th><th>Messages</th><th>Started</th></tr></thead>
+    <tbody>${sessions.map((s) => `<tr><td>${esc(s.title)}</td><td>${esc(s.status)}</td>
+      <td>${s.message_count}</td><td>${esc(when(s.started_at))}</td></tr>`).join('')}</tbody>
+  </table>` : '<p class="muted">No sessions yet. Start one in Discord with <code>/session start</code>.</p>'}
+</section>`;
+}
+
+function restore({ enabled, backupId, targets, recent, csrf }) {
+  if (!enabled) return '<h1>Restore a backup</h1><p class="muted">Backups aren\'t set up on this bot.</p>';
+  return `<h1>Restore a backup</h1>
+<p>Restoring always makes a <strong>new</strong> world, so nothing is overwritten. You can restore into a
+different server, for example if the old one is gone. You need the world's private key: the one
+fixerupper sent its creator once, starting <code>fxu1_</code>.</p>
+<section class="card">
+  <form method="post" action="/restore" class="stack" autocomplete="off">${csrfField(csrf)}
+    <label>Backup ID <input name="backupId" value="${esc(backupId)}" required pattern="[a-f0-9]{24}"></label>
+    <label>Private key <textarea name="privateKey" rows="3" required spellcheck="false"></textarea></label>
+    <label>Restore into
+      ${targets.length ? `<select name="guildId" required>${targets.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select>`
+        : '<em class="warn">You need Manage Server in a server fixerupper is in.</em>'}
+    </label>
+    <label>Name for the new world (optional) <input name="name" maxlength="64"></label>
+    <button${targets.length ? '' : ' disabled'}>Restore</button>
+  </form>
+</section>
+${recent.length ? `<section class="card"><h2>Recent backups in servers you manage</h2><table>
+  <thead><tr><th>World</th><th>Server</th><th>When</th><th></th></tr></thead>
+  <tbody>${recent.map((b) => `<tr><td>${esc(b.worldName)}</td><td>${esc(b.serverName)}</td><td>${esc(when(b.createdAt))}</td>
+    <td><a href="/restore?backup=${esc(b._id)}">Use</a></td></tr>`).join('')}</tbody>
+</table></section>` : ''}`;
+}
+
+function keyPage({ state, csrf, token, privateKey, worldName }) {
+  if (state === 'gone') {
+    return `<h1>This link has already been used or has expired</h1>
+<p>Each key link works once. If you saved the key, you're all set. If not, ask in Discord for a new key for the world.</p>`;
+  }
+  if (state === 'login') {
+    return `<h1>Your world key is waiting</h1>
+<p>Log in with the Discord account this link was sent to.</p>
+<a class="button" href="/login">Log in with Discord</a>`;
+  }
+  if (state === 'wrong-user') {
+    return `<h1>This key isn't for you</h1>
+<p>This link was sent to a different Discord account. Log out and log in as that account.</p>`;
+  }
+  if (state === 'ready') {
+    return `<h1>Your key for ${esc(worldName)}</h1>
+<p>You'll only see this once. When you press the button, the key is shown and the link stops working.</p>
+<p>Have a password manager open so you can save it straight away.</p>
+<form method="post" action="/key/${esc(token)}">${csrfField(csrf)}<button>Reveal key</button></form>`;
+  }
+  return `<h1>Your key for ${esc(worldName)}</h1>
+<p class="warn"><strong>Save this now.</strong> It won't be shown again, and fixerupper doesn't keep a copy.
+Without it, this world's backups can't be restored.</p>
+<textarea class="key" rows="4" readonly>${esc(privateKey)}</textarea>`;
+}
+
+function error({ status, message }) {
+  return `<h1>${status === 404 ? 'Not found' : 'Something went wrong'}</h1><p>${esc(message)}</p><p><a href="/">Back to your roleplays</a></p>`;
+}
+
+module.exports = { esc, when, layout, landing, home, world, restore, keyPage, error };
