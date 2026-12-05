@@ -42,7 +42,7 @@ function createBackupStore({ uri, dbName }) {
         createdAt: new Date(),
         counts: {
           characters: snapshot.characters.length,
-          sessions: snapshot.sessions.length,
+          channels: snapshot.channels.length,
           messages: snapshot.messages.length,
         },
         payload: sealForPublicKey(snapshot, world.public_key, aadFor(world.key_id)),

@@ -23,7 +23,8 @@ class HttpError extends Error {
  * @param {object} deps
  * @param {object} deps.repo      the SQLite repo from src/db.js
  * @param {object|null} deps.backups  the backup store from src/backup.js, or null if backups are off
- * @param {object} deps.bot       { guilds(): [{id, name}], canManage(guildId, userId): Promise<boolean> }
+ * @param {object} deps.bot       { guilds(), canManage(), canManageChannels(), addChannel(), renameChannel(),
+ *                                  deleteChannel(), restoreWorld() }; see botFromClient in ./index.js
  * @param {object} deps.oauth     from discord-oauth.js
  * @param {object} deps.keys    src/keys.js (per-world keys and one-time links)
  * @param {object} deps.config    { publicUrl, sessionSecret }
@@ -38,7 +39,7 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
 
   app.use((req, res, next) => {
     res.set({
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' https://cdn.discordapp.com; script-src 'none'; frame-ancestors 'none'; form-action 'self' https://discord.com",
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' https:; script-src 'none'; frame-ancestors 'none'; form-action 'self' https://discord.com",
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
     });
@@ -123,6 +124,13 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
     return name;
   }
   const cleanBio = (value) => String(value ?? '').trim().slice(0, 1000);
+  function cleanAvatar(value) {
+    const url = String(value ?? '').trim();
+    if (!url) return null;
+    if (!/^https:\/\/\S+$/i.test(url) || url.length > 500) throw new HttpError(400, 'The picture must be an https:// link to an image.');
+    return url;
+  }
+  const canManageChannels = async (world, userId) => world.created_by === userId || bot.canManageChannels(world.guild_id, userId);
 
   // ---------- Logging in and out ----------
 
@@ -193,7 +201,7 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
   app.get('/worlds/:id', requireLogin, async (req, res) => {
     const { world, server } = loadWorld(req, req.params.id);
     const userId = req.user.id;
-    const allowed = await canBackUp(world, userId);
+    const [allowed, manageChannels] = await Promise.all([canBackUp(world, userId), canManageChannels(world, userId)]);
     let list = [];
     if (backups) {
       try {
@@ -207,7 +215,9 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
       serverName: server.name,
       characters: repo.listCharacters(world.id),
       activeId: repo.getActiveCharacter(world.id, userId)?.id,
-      sessions: repo.listSessions(world.id).slice(0, 20),
+      channels: repo.listWorldChannels(world.id),
+      canManageChannels: manageChannels,
+      messageCount: repo.countMessages(world.id),
       backups: { enabled: Boolean(backups), list },
       canBackUp: allowed,
       isCreator: world.created_by === userId,
@@ -223,7 +233,9 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
     const name = cleanName(req.body.name);
     const back = `/worlds/${world.id}`;
     if (repo.getCharacterByName(world.id, name)) return res.flashTo(back, 'error', `${name} already exists in ${world.name}.`);
-    const character = repo.createCharacter({ worldId: world.id, ownerId: req.user.id, name, bio: cleanBio(req.body.bio) });
+    const character = repo.createCharacter({
+      worldId: world.id, ownerId: req.user.id, name, bio: cleanBio(req.body.bio), avatarUrl: cleanAvatar(req.body.avatar),
+    });
     // Same rule as the bot: your first character in a world becomes the one you play.
     if (!repo.getActiveCharacter(world.id, req.user.id)) repo.setActiveCharacter(world.id, req.user.id, character.id);
     res.flashTo(back, 'success', `${name} has entered ${world.name}.`);
@@ -235,7 +247,7 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
     const back = `/worlds/${world.id}`;
     const clash = repo.getCharacterByName(world.id, name);
     if (clash && clash.id !== character.id) return res.flashTo(back, 'error', `Another character is already called ${name}.`);
-    repo.updateCharacter(character.id, { name, bio: cleanBio(req.body.bio) });
+    repo.updateCharacter(character.id, { name, bio: cleanBio(req.body.bio), avatarUrl: cleanAvatar(req.body.avatar) });
     res.flashTo(back, 'success', `Saved ${name}.`);
   });
 
@@ -245,10 +257,55 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
     res.flashTo(`/worlds/${world.id}`, 'success', `You're now playing ${character.name} in ${world.name}.`);
   });
 
+  app.post('/worlds/:id/play-as-myself', requireLogin, (req, res) => {
+    const { world } = loadWorld(req, req.params.id);
+    repo.clearActiveCharacter(world.id, req.user.id);
+    res.flashTo(`/worlds/${world.id}`, 'success', `You're writing as yourself in ${world.name} now.`);
+  });
+
   app.post('/characters/:id/delete', requireLogin, (req, res) => {
     const { character, world } = loadOwnCharacter(req);
     repo.deleteCharacter(character.id);
     res.flashTo(`/worlds/${world.id}`, 'success', `Deleted ${character.name}. Their old messages stay in the log.`);
+  });
+
+  // ---------- Channels ----------
+  // Same rules as /channel: the world's creator, or someone with Manage Channels.
+
+  async function loadManagedWorld(req) {
+    const found = loadWorld(req, req.params.id);
+    if (!(await canManageChannels(found.world, req.user.id))) {
+      throw new HttpError(403, "Only the world's creator, or someone with Manage Channels, can change its channels.");
+    }
+    return found;
+  }
+
+  // Runs a Discord change and comes back to the world page with how it went.
+  async function channelChange(res, world, work, success) {
+    try {
+      const result = await work();
+      res.flashTo(`/worlds/${world.id}`, 'success', success(result));
+    } catch (err) {
+      console.error('Dashboard channel change failed:', err.message);
+      res.flashTo(`/worlds/${world.id}`, 'error', `Discord said no: ${err.message.replace(/\*\*/g, '')}`);
+    }
+  }
+
+  app.post('/worlds/:id/channels', requireLogin, async (req, res) => {
+    const { world } = await loadManagedWorld(req);
+    await channelChange(res, world, () => bot.addChannel(world, req.body.name), (c) => `Added #${c.name}.`);
+  });
+
+  app.post('/worlds/:id/channels/:channelId/rename', requireLogin, async (req, res) => {
+    const { world } = await loadManagedWorld(req);
+    await channelChange(res, world, () => bot.renameChannel(world, String(req.params.channelId), req.body.name), (c) => `Renamed to #${c.name}.`);
+  });
+
+  app.post('/worlds/:id/channels/:channelId/delete', requireLogin, async (req, res) => {
+    const { world } = await loadManagedWorld(req);
+    if (req.body.confirm !== 'yes') return res.flashTo(`/worlds/${world.id}`, 'error', 'Tick the box to confirm you want to delete the channel.');
+    await channelChange(res, world, () => bot.deleteChannel(world, String(req.params.channelId)),
+      (c) => `Deleted #${c.name}. Its story is still in the world's log.`);
   });
 
   // ---------- Backups and restore ----------
@@ -321,8 +378,12 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
     if (repo.getWorldByName(target.id, name)) {
       return res.flashTo(`/restore?backup=${encodeURIComponent(backupId)}`, 'error', `${target.name} already has a world called ${name}. Pick another name.`);
     }
-    const world = repo.importWorld(snapshot, { guildId: target.id, name, restoredBy: req.user.id });
-    res.flashTo(`/worlds/${world.id}`, 'success', `Restored as a new world in ${target.name}.`);
+    const { world, rebuilt } = await bot.restoreWorld(target.id, snapshot, { name, restoredBy: req.user.id });
+    if (!rebuilt) {
+      return res.flashTo(`/worlds/${world.id}`, 'error',
+        `Restored ${world.name}, but fixerupper couldn't create its category and channels in ${target.name}. Give it Manage Channels.`);
+    }
+    res.flashTo(`/worlds/${world.id}`, 'success', `Restored as a new world in ${target.name}, with its channels.`);
   });
 
   // ---------- One-time key links ----------

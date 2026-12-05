@@ -6,6 +6,8 @@ const { createApp } = require('../src/dashboard/app');
 const keys = require('../src/keys');
 const { decryptBackup, aadFor } = require('../src/backup');
 const { sealForPublicKey } = require('../src/crypto');
+const worldChannels = require('../src/worldChannels');
+const { fakeGuild } = require('./helpers/fakeDiscord');
 
 function setup({ userId = 'u1' } = {}) {
   const repo = openDatabase(':memory:');
@@ -15,9 +17,16 @@ function setup({ userId = 'u1' } = {}) {
   const token = new URL(keys.issueWorldKey(repo, world.id, 'u1').url).pathname.split('/key/')[1];
   const theirs = repo.createCharacter({ worldId: world.id, ownerId: 'u2', name: 'Bram' });
 
+  // Fake Discord servers, driven through the real world/channel code.
+  const guilds = { g1: fakeGuild('g1'), g2: fakeGuild('g2'), g3: fakeGuild('g3') };
   const bot = {
     guilds: () => [{ id: 'g1', name: 'Tavern' }, { id: 'g2', name: 'New Home' }, { id: 'g3', name: 'Elsewhere' }],
     canManage: async (guildId, uid) => uid === 'u1' && guildId === 'g2',
+    canManageChannels: async (guildId, uid) => uid === 'u1' && guildId === 'g2',
+    addChannel: (w, name) => worldChannels.addChannel(guilds[w.guild_id], repo, w, name),
+    renameChannel: (w, id, name) => worldChannels.renameChannel(guilds[w.guild_id], repo, w, id, name),
+    deleteChannel: (w, id) => worldChannels.deleteChannel(guilds[w.guild_id], repo, w, id),
+    restoreWorld: (guildId, snap, opts) => worldChannels.restoreWorld(guilds[guildId], repo, snap, opts),
   };
   const oauth = {
     authorizeUrl: (state) => `https://discord.example/authorize?state=${state}`,
@@ -30,7 +39,7 @@ function setup({ userId = 'u1' } = {}) {
     async create(r, w, by) {
       const snap = r.exportWorld(w.id);
       const doc = { _id: String(stored.length).padStart(24, 'a'), guildId: w.guild_id, worldName: w.name, createdBy: by,
-        createdAt: new Date(), counts: { characters: snap.characters.length, sessions: 0, messages: 0 },
+        createdAt: new Date(), counts: { characters: snap.characters.length, channels: snap.channels.length, messages: snap.messages.length },
         payload: sealForPublicKey(snap, w.public_key, aadFor(w.key_id)) };
       stored.push(doc);
       return doc;
@@ -48,8 +57,18 @@ function setup({ userId = 'u1' } = {}) {
       }
     },
   };
+  // Give the world its category and first channel, the way /world create does.
+  const category = { id: 'cat-eldoria', name: 'Eldoria', type: 4, parentId: null };
+  guilds.g1.channels.cache.set(category.id, category);
+  repo.setWorldCategory(world.id, category.id);
+  const docks = { id: 'chan-docks', name: 'the-docks', type: 0, parentId: category.id, async delete() { guilds.g1.channels.cache.delete('chan-docks'); },
+    async setName(n) { this.name = n; return this; } };
+  guilds.g1.channels.cache.set(docks.id, docks);
+  repo.addWorldChannel(world.id, docks.id, docks.name);
+  repo.logMessage({ worldId: world.id, channelId: docks.id, discordMessageId: 'm1', authorId: 'u2', content: 'Ahoy' });
+
   const app = createApp({ repo, backups, bot, oauth, keys, config: { publicUrl: 'http://localhost', sessionSecret: 'x'.repeat(32) } });
-  return { app, repo, world: repo.getWorldById(world.id), theirs, stored, token };
+  return { app, repo, world: repo.getWorldById(world.id), theirs, stored, token, guilds };
 }
 
 // A tiny browser: keeps cookies, doesn't follow redirects.
@@ -143,7 +162,7 @@ test('login, see your roleplays, manage characters', async () => {
 });
 
 test('backups: creator can back up; restore into a managed server with the key', async () => {
-  const { app, repo, world, stored, token } = setup();
+  const { app, repo, world, stored, token, guilds } = setup();
   const { privateKey } = keys.claimKeyDelivery(repo, token);
   const b = await browser(app);
   try {
@@ -171,7 +190,51 @@ test('backups: creator can back up; restore into a managed server with the key',
     assert.ok(restored);
     assert.strictEqual(repo.listCharacters(restored.id)[0].name, 'Bram');
     assert.strictEqual(restored.key_id, world.key_id, 'restored world keeps the same key');
+    assert.ok(restored.category_id, 'restored world gets a new category');
+    assert.ok(guilds.g2.channels.cache.get(restored.category_id));
+    assert.deepStrictEqual(repo.listWorldChannels(restored.id).map((c) => c.name), ['the-docks'], 'channels come back by name');
   } finally { b.close(); }
+});
+
+test('channels: the creator adds, renames and deletes them; others cannot', async () => {
+  const { app, repo, world, guilds } = setup();
+  const b = await browser(app);
+  try {
+    await b.login();
+    const [docks] = repo.listWorldChannels(world.id);
+    assert.match((await b.page(`/worlds/${world.id}`)).text, /#the-docks/);
+
+    await b.post(`/worlds/${world.id}/channels`, { name: 'Night Market' });
+    const market = repo.listWorldChannels(world.id).find((c) => c.name === 'night-market');
+    assert.ok(market, 'added');
+    assert.strictEqual(guilds.g1.channels.cache.get(market.channel_id).parentId, world.category_id, 'inside the world category');
+
+    await b.post(`/worlds/${world.id}/channels/${market.channel_id}/rename`, { name: 'bazaar' });
+    assert.strictEqual(repo.getWorldChannel(market.channel_id).name, 'bazaar');
+
+    const unconfirmed = await b.post(`/worlds/${world.id}/channels/${market.channel_id}/delete`, {});
+    assert.match((await b.page(unconfirmed.location)).text, /Tick the box/);
+    assert.ok(repo.getWorldChannel(market.channel_id));
+    await b.post(`/worlds/${world.id}/channels/${market.channel_id}/delete`, { confirm: 'yes' });
+    assert.strictEqual(repo.getWorldChannel(market.channel_id), undefined);
+    assert.strictEqual(guilds.g1.channels.cache.has(market.channel_id), false);
+
+    // A channel outside the world can't be touched through it.
+    const outside = await guilds.g1.channels.create({ name: 'general', type: 0 });
+    const r = await b.post(`/worlds/${world.id}/channels/${outside.id}/delete`, { confirm: 'yes' });
+    assert.match((await b.page(r.location)).text, /isn&#39;t part of/);
+    assert.ok(guilds.g1.channels.cache.has(outside.id));
+    assert.ok(repo.getWorldChannel(docks.channel_id));
+  } finally { b.close(); }
+
+  // u2 didn't create the world and has no Manage Channels.
+  const other = setup({ userId: 'u2' });
+  const b2 = await browser(other.app);
+  try {
+    await b2.login();
+    assert.doesNotMatch((await b2.page(`/worlds/${other.world.id}`)).text, /Add channel/);
+    assert.strictEqual((await b2.post(`/worlds/${other.world.id}/channels`, { name: 'sneaky' })).status, 403);
+  } finally { b2.close(); }
 });
 
 test('creator can make a new key from the dashboard; others cannot', async () => {

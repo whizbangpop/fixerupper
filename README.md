@@ -1,7 +1,8 @@
 # fixerupper
 
-**fixerupper** is a Discord bot (discord.js v14) for running text roleplays across worlds and
-sessions, with encrypted backups to MongoDB. See [DESIGN.md](DESIGN.md) for
+**fixerupper** is a Discord bot (discord.js v14) for running text roleplays.
+Each world is a Discord category with its own channels, players post as their
+characters, and the story can be backed up, encrypted, to MongoDB. See [DESIGN.md](DESIGN.md) for
 how it fits together.
 
 ## Setup
@@ -10,7 +11,7 @@ You need **Node.js 20 or newer**.
 
 1. **Create the bot** at https://discord.com/developers/applications
    - New Application named `fixerupper` (all lowercase), then the **Bot** tab: copy the token (Reset Token).
-   - On the same tab, turn on **Message Content Intent** (needed to log messages).
+   - On the same tab, turn on **Message Content Intent** (needed to repost messages as characters).
    - The bot adds itself to servers through its own install link; see
      [Install link](#install-link-add-to-server) below once it's running.
 2. **Install**: `npm install`
@@ -67,8 +68,10 @@ the bot still serves the key links on their own.
 
 fixerupper serves its own install link at `PUBLIC_URL/invite`. It sends people
 to Discord with the right permissions already ticked (*View Channels*, *Send
-Messages*, *Read Message History*) and the `bot` and `applications.commands`
-scopes. Add `?guild=` and a server ID to preselect that server.
+Messages*, *Read Message History*, *Manage Channels*, *Manage Webhooks*,
+*Manage Messages*, *Attach Files*) and the `bot` and `applications.commands`
+scopes. Already added the bot before these were needed? Open the link again
+to grant the new permissions. Add `?guild=` and a server ID to preselect that server.
 
 To make Discord's own **Add App** button (on the bot's profile and in the App
 Directory) use it too, open your app in the Developer Portal, then **Installation**:
@@ -85,26 +88,30 @@ Discord, nothing changes. `/about` shows the link too, when `PUBLIC_URL` is set.
 
 
 ```
-/world create name:Eldoria description:A misty port city
-   -> open the private link and save your key
-/character create world:Eldoria name:Mira
-/session start world:Eldoria title:Arrival
-...write some roleplay...
-/session end
+/world create name:Eldoria channel:the-docks description:A misty port city
+   -> a new "Eldoria" category with #the-docks; open the private link and save your key
+/character create name:Mira avatar:https://example.com/mira.png   (in #the-docks)
+...write in #the-docks: your messages are reposted as Mira...
+// out of character: start a message with // or ((
+/channel add name:market
+/character use name:Vex          (switch character; follows you to #market too)
 /backup create world:Eldoria
 ```
 
-Already have a roleplay going in a channel (for example with Tupperbox)? Run this
-in that channel to bring it in, then pick who plays each character it finds:
+Already have a roleplay going in a channel (for example with Tupperbox)? Drag
+that channel into the world's category, run this in it, then pick who plays
+each character it finds:
 
 ```
-/session import world:Eldoria title:The story so far
+/channel import
 ```
 
 ## Layout
 
 ```
-src/index.js            bot startup, command routing, message logging
+src/index.js            bot startup, command routing
+src/proxy.js            reposts players' messages as their characters
+src/worldChannels.js    worlds as categories: making, renaming, deleting channels
 src/deploy-commands.js  registers slash commands with Discord
 src/commands/           one file per slash command
 src/db.js               SQLite tables and queries
@@ -114,7 +121,7 @@ src/web/keyServer.js    the one-time link page, used when the dashboard is off
 src/dashboard/          the web dashboard (Express): app.js routes, views.js pages
 src/install.js          the "Add to server" link (/invite)
 src/backup.js           MongoDB backup store
-src/importer.js         reads channel history for /session import
+src/importer.js         reads channel history for /channel import
 test/                   npm test
 ```
 

@@ -11,9 +11,10 @@ test('install link asks for the bot, slash commands and only the permissions we 
   const p = url.searchParams;
   assert.strictEqual(p.get('client_id'), '111');
   assert.strictEqual(p.get('scope'), 'bot applications.commands');
-  // View Channels (1024) + Send Messages (2048) + Read Message History (65536)
-  assert.strictEqual(p.get('permissions'), '68608');
-  assert.strictEqual(PERMISSIONS, 68608n);
+  // View Channels (1024) + Send Messages (2048) + Read Message History (65536) + Manage Channels (16)
+  // + Manage Webhooks (536870912) + Manage Messages (8192) + Attach Files (32768)
+  assert.strictEqual(p.get('permissions'), '536980496');
+  assert.strictEqual(PERMISSIONS, 536980496n);
   assert.strictEqual(p.get('integration_type'), '0');
   assert.strictEqual(p.get('redirect_uri'), null, 'plain link needs no redirect');
   assert.strictEqual(p.get('response_type'), null);

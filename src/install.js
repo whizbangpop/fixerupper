@@ -10,9 +10,17 @@ const { PermissionFlagsBits } = require('discord.js');
 // What fixerupper needs in a server, and nothing more:
 //   View Channels + Read Message History: see the roleplay channels and their history
 //   Send Messages: reply in them
+//   Manage Channels: make a category for each world, and add, rename and delete its channels
+//   Manage Webhooks: post messages under a character's name and picture
+//   Manage Messages: remove the player's original message once it's reposted as their character
+//   Attach Files: carry pictures over when reposting
 const PERMISSIONS = PermissionFlagsBits.ViewChannel
   | PermissionFlagsBits.SendMessages
-  | PermissionFlagsBits.ReadMessageHistory;
+  | PermissionFlagsBits.ReadMessageHistory
+  | PermissionFlagsBits.ManageChannels
+  | PermissionFlagsBits.ManageWebhooks
+  | PermissionFlagsBits.ManageMessages
+  | PermissionFlagsBits.AttachFiles;
 
 // bot = join the server; applications.commands = slash commands.
 const BOT_SCOPES = ['bot', 'applications.commands'];

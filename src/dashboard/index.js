@@ -2,6 +2,7 @@
 const { PermissionFlagsBits } = require('discord.js');
 const { createApp } = require('./app');
 const { createDiscordOAuth } = require('./discord-oauth');
+const worldChannels = require('../worldChannels');
 
 // The dashboard is optional, like backups: it starts only when these are set.
 const NEEDED = ['PUBLIC_URL', 'DISCORD_CLIENT_SECRET', 'SESSION_SECRET'];
@@ -22,22 +23,32 @@ function dashboardConfig(env = process.env) {
   };
 }
 
-// Answers "which servers is the bot in?" and "can this person manage that server?"
-// using the bot's live Discord connection.
-function botFromClient(client) {
+// Answers "which servers is the bot in?" and "can this person manage that server?",
+// and makes channel changes, using the bot's live Discord connection.
+function botFromClient(client, repo) {
+  const guildOf = (guildId) => {
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) throw new Error("fixerupper isn't in that server any more.");
+    return guild;
+  };
+  async function hasPermission(guildId, userId, flag) {
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) return false;
+    if (guild.ownerId === userId) return true;
+    try {
+      return (await guild.members.fetch(userId)).permissions.has(flag);
+    } catch {
+      return false; // not a member any more
+    }
+  }
   return {
+    canManageChannels: (guildId, userId) => hasPermission(guildId, userId, PermissionFlagsBits.ManageChannels),
+    addChannel: (world, name) => worldChannels.addChannel(guildOf(world.guild_id), repo, world, name),
+    renameChannel: (world, channelId, name) => worldChannels.renameChannel(guildOf(world.guild_id), repo, world, channelId, name),
+    deleteChannel: (world, channelId) => worldChannels.deleteChannel(guildOf(world.guild_id), repo, world, channelId),
+    restoreWorld: (guildId, snapshot, opts) => worldChannels.restoreWorld(guildOf(guildId), repo, snapshot, opts),
     guilds: () => [...client.guilds.cache.values()].map((g) => ({ id: g.id, name: g.name })),
-    async canManage(guildId, userId) {
-      const guild = client.guilds.cache.get(guildId);
-      if (!guild) return false;
-      if (guild.ownerId === userId) return true;
-      try {
-        const member = await guild.members.fetch(userId);
-        return member.permissions.has(PermissionFlagsBits.ManageGuild);
-      } catch {
-        return false; // not a member any more
-      }
-    },
+    canManage: (guildId, userId) => hasPermission(guildId, userId, PermissionFlagsBits.ManageGuild),
   };
 }
 
@@ -52,7 +63,7 @@ function startDashboard({ client, repo, backups, keys, env = process.env }) {
     clientSecret: config.clientSecret,
     redirectUri: `${config.publicUrl}/auth/callback`,
   });
-  const app = createApp({ repo, backups, bot: botFromClient(client), oauth, keys, config });
+  const app = createApp({ repo, backups, bot: botFromClient(client, repo), oauth, keys, config });
   const server = app.listen(config.port, () => {
     console.log(`Dashboard listening on port ${config.port}, public address ${config.publicUrl}`);
   });

@@ -2,7 +2,7 @@
 module.exports = [
   require('./world'),
   require('./character'),
-  require('./session'),
+  require('./channel'),
   require('./backup'),
   require('./about'),
 ];
