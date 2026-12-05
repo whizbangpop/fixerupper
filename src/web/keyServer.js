@@ -4,8 +4,11 @@
 //   GET  /key/:token  -> a page with a "Reveal my key" button (does NOT use up the link,
 //                        because Discord fetches links to build previews)
 //   POST /key/:token  -> shows the key once, then the link stops working
+//   GET  /invite      -> sends people on to Discord to add the bot to a server
+//                        (the Developer Portal's Custom URL install link points here)
 const http = require('node:http');
 const { peekKeyDelivery, claimKeyDelivery } = require('../keys');
+const { installUrl } = require('../install');
 
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -25,7 +28,7 @@ function page(title, body) {
 const GONE = page('Link expired', '<p>This link has expired or has already been used. Key links only work once.</p>'
   + '<p>If you never saved your key, the world\'s creator can make a new one with <b>/world newkey</b> in Discord.</p>');
 
-function createKeyServer(repo) {
+function createKeyServer(repo, { clientId = process.env.DISCORD_CLIENT_ID } = {}) {
   return http.createServer((req, res) => {
     const send = (status, html) => {
       res.writeHead(status, {
@@ -39,7 +42,13 @@ function createKeyServer(repo) {
       res.end(html);
     };
 
-    const match = /^\/key\/([A-Za-z0-9_-]{20,100})$/.exec(new URL(req.url, 'http://x').pathname);
+    const url = new URL(req.url, 'http://x');
+    if (url.pathname === '/invite' && req.method === 'GET' && clientId) {
+      res.writeHead(302, { Location: installUrl({ clientId, guildId: url.searchParams.get('guild') ?? undefined }), 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+
+    const match = /^\/key\/([A-Za-z0-9_-]{20,100})$/.exec(url.pathname);
     if (!match) return send(404, page('Not found', '<p>Nothing here.</p>'));
     const token = match[1];
 

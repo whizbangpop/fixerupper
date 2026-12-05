@@ -37,6 +37,7 @@ function layout({ title, user, csrf, body, flash }) {
   ${user ? `<nav>
     <a href="/">Roleplays</a>
     <a href="/restore">Restore</a>
+    <a href="/invite">Add to server</a>
     <span class="who">${esc(user.globalName || user.username)}</span>
     <form method="post" action="/logout">${csrfField(csrf)}<button class="link">Log out</button></form>
   </nav>` : ''}
@@ -55,14 +56,16 @@ function landing() {
   <img src="/static/logo-mark.svg" alt="" width="120" height="120">
   <h1>fixerupper</h1>
   <p class="tagline">worlds, sessions and stories, all in one trolley</p>
-  <a class="button" href="/login">Log in with Discord</a>
+  <p class="actions"><a class="button" href="/login">Log in with Discord</a>
+  <a class="button secondary" href="/invite">Add to your server</a></p>
 </section>`;
 }
 
 function home({ servers }) {
   if (!servers.length) {
     return `<h1>Your roleplays</h1>
-<p>fixerupper isn't in any of your servers yet, or you haven't joined one it's in.</p>`;
+<p>fixerupper isn't in any of your servers yet, or you haven't joined one it's in.</p>
+<p><a class="button" href="/invite">Add fixerupper to a server</a></p>`;
   }
   return `<h1>Your roleplays</h1>
 ${servers.map((s) => `<section class="card">

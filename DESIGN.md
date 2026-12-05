@@ -133,3 +133,19 @@ then it takes over `PORT` from the small key-link server.
   from the world page, the same as `/world newkey`.
 - **Safety**: every form has a CSRF token, all user text is HTML-escaped, and
   pages send a strict Content-Security-Policy with no scripts at all.
+
+## Install link
+
+`src/install.js` builds the "add to server" link: scopes `bot` and
+`applications.commands`, permissions View Channels + Send Messages + Read
+Message History, `integration_type=0` (server install only). The web server
+answers `GET /invite` by redirecting there, so the Developer Portal's Custom URL
+install link, `/about` and the dashboard all share one link.
+
+- Dashboard off: `/invite` goes straight to Discord, with no redirect back.
+- Dashboard on: the link also asks for `identify guilds`, with
+  `response_type=code` and the usual `/auth/callback` redirect and `state`.
+  Discord adds the bot, then returns a code plus `guild_id`, so the callback
+  logs the person in like a normal login. The new server is kept in their
+  session even if the bot hasn't seen it join yet. `?error=access_denied`
+  (Cancel) with a matching state shows a friendly message instead of an error.

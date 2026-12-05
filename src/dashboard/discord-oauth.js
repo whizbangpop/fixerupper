@@ -3,6 +3,8 @@
 // 2. The person approves, and Discord sends them back to /auth/callback with a one-time "code".
 // 3. We swap that code for an access token, then use the token once to ask
 //    "who is this?" and "which servers are they in?". We don't keep the token.
+const { installUrl } = require('../install');
+
 const API = 'https://discord.com/api/v10';
 
 // identify = username and avatar; guilds = the list of servers they're in.
@@ -20,6 +22,12 @@ function createDiscordOAuth({ clientId, clientSecret, redirectUri }) {
         prompt: 'none',
       });
       return `https://discord.com/oauth2/authorize?${params}`;
+    },
+
+    // "Add to server" that also logs the person in: Discord adds the bot, then sends
+    // them back to /auth/callback with a code (and the server's guild_id), the same as a login.
+    installUrl(state, guildId) {
+      return installUrl({ clientId, guildId, redirectUri, state, extraScopes: SCOPES.split(' ') });
     },
 
     async login(code) {
