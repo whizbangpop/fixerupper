@@ -126,6 +126,31 @@ function createRepo(db) {
     listCharacters(worldId) {
       return db.prepare('SELECT * FROM characters WHERE world_id = ? ORDER BY name').all(worldId);
     },
+    getCharacterById(id) {
+      return db.prepare('SELECT * FROM characters WHERE id = ?').get(id);
+    },
+    updateCharacter(id, { name, bio }) {
+      db.prepare('UPDATE characters SET name = ?, bio = ? WHERE id = ?').run(name, bio, id);
+      return repo.getCharacterById(id);
+    },
+    // Messages already written as this character stay in the log, just untagged.
+    deleteCharacter(id) {
+      db.prepare('DELETE FROM characters WHERE id = ?').run(id);
+    },
+
+    // Dashboard: worlds across several servers, with how many characters a user has in each.
+    listWorldsInGuilds(guildIds, userId) {
+      if (!guildIds.length) return [];
+      const marks = guildIds.map(() => '?').join(', ');
+      return db
+        .prepare(
+          `SELECT w.*,
+             (SELECT COUNT(*) FROM characters c WHERE c.world_id = w.id) AS character_count,
+             (SELECT COUNT(*) FROM characters c WHERE c.world_id = w.id AND c.owner_id = ?) AS my_character_count
+           FROM worlds w WHERE w.guild_id IN (${marks}) ORDER BY w.name COLLATE NOCASE`,
+        )
+        .all(userId, ...guildIds);
+    },
     setActiveCharacter(worldId, userId, characterId) {
       db.prepare(
         `INSERT INTO active_characters (world_id, user_id, character_id) VALUES (?, ?, ?)

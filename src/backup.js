@@ -74,6 +74,20 @@ function createBackupStore({ uri, dbName }) {
       }
     },
 
+    // Dashboard restore: find a backup by ID alone, from any server. Safe because
+    // only the world's private key can decrypt it, and that key is the proof.
+    async loadById(backupId, privateKey) {
+      if (!ObjectId.isValid(backupId)) throw new Error('That is not a valid backup ID.');
+      const doc = await (await col()).findOne({ _id: new ObjectId(backupId) });
+      if (!doc) throw new Error('No backup with that ID.');
+      try {
+        return { doc, snapshot: decryptBackup(doc, privateKey) };
+      } catch (err) {
+        if (/fxu1_|doesn't match|damaged/.test(err.message)) throw err;
+        throw new Error('Could not decrypt that backup with this key.');
+      }
+    },
+
     close: () => client.close(),
   };
 }
