@@ -26,6 +26,7 @@ function setup({ userId = 'u1' } = {}) {
     addChannel: (w, name) => worldChannels.addChannel(guilds[w.guild_id], repo, w, name),
     renameChannel: (w, id, name) => worldChannels.renameChannel(guilds[w.guild_id], repo, w, id, name),
     deleteChannel: (w, id) => worldChannels.deleteChannel(guilds[w.guild_id], repo, w, id),
+    deleteWorld: (w, opts) => worldChannels.deleteWorld(guilds[w.guild_id], repo, w, opts),
     restoreWorld: (guildId, snap, opts) => worldChannels.restoreWorld(guilds[guildId], repo, snap, opts),
   };
   const oauth = {
@@ -58,7 +59,7 @@ function setup({ userId = 'u1' } = {}) {
     },
   };
   // Give the world its category and first channel, the way /world create does.
-  const category = { id: 'cat-eldoria', name: 'Eldoria', type: 4, parentId: null };
+  const category = { id: 'cat-eldoria', name: 'Eldoria', type: 4, parentId: null, async delete() { guilds.g1.channels.cache.delete('cat-eldoria'); } };
   guilds.g1.channels.cache.set(category.id, category);
   repo.setWorldCategory(world.id, category.id);
   const docks = { id: 'chan-docks', name: 'the-docks', type: 0, parentId: category.id, async delete() { guilds.g1.channels.cache.delete('chan-docks'); },
@@ -331,5 +332,33 @@ test('add to server: cancelling on Discord is handled kindly', async () => {
     assert.match((await b.page('/')).text, /you cancelled on Discord/);
     // A forged cancel (wrong state) is still refused.
     assert.strictEqual((await b.get('/auth/callback?error=access_denied&state=forged')).status, 400);
+  } finally { b.close(); }
+});
+
+test('deleting a world needs the creator and its name typed exactly', async () => {
+  const other = setup({ userId: 'u2' });
+  const b2 = await browser(other.app);
+  try {
+    await b2.login();
+    assert.doesNotMatch((await b2.page(`/worlds/${other.world.id}`)).text, /Delete this world/);
+    assert.strictEqual((await b2.post(`/worlds/${other.world.id}/delete`, { confirmName: 'Eldoria' })).status, 403);
+    assert.ok(other.repo.getWorldById(other.world.id));
+  } finally { b2.close(); }
+
+  const { app, repo, world, guilds } = setup();
+  const b = await browser(app);
+  try {
+    await b.login();
+    assert.match((await b.page(`/worlds/${world.id}`)).text, /Delete this world/);
+    const wrong = await b.post(`/worlds/${world.id}/delete`, { confirmName: 'eldoria' });
+    assert.match((await b.page(wrong.location)).text, /Nothing was deleted/);
+    assert.ok(repo.getWorldById(world.id));
+
+    const ok = await b.post(`/worlds/${world.id}/delete`, { confirmName: 'Eldoria' });
+    assert.strictEqual(ok.location, '/');
+    assert.match((await b.page('/')).text, /Deleted Eldoria and its channels/);
+    assert.strictEqual(repo.getWorldById(world.id), undefined);
+    assert.strictEqual(guilds.g1.channels.cache.has('chan-docks'), false);
+    assert.strictEqual(guilds.g1.channels.cache.has('cat-eldoria'), false);
   } finally { b.close(); }
 });
