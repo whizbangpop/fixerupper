@@ -47,6 +47,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
     // Pop-up forms are routed by the start of their custom ID, e.g. "backup-restore:".
     command = commands.find((c) => c.modalPrefix && interaction.customId.startsWith(c.modalPrefix));
     run = command && (() => command.handleModal(interaction, { repo, backups }));
+  } else if (interaction.isMessageComponent()) {
+    // Buttons and menus are routed the same way, e.g. "char-assign:".
+    command = commands.find((c) => c.componentPrefix && interaction.customId.startsWith(c.componentPrefix));
+    run = command && (() => command.handleComponent(interaction, { repo, backups }));
   }
   if (!run) return;
   try {
