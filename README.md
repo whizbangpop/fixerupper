@@ -24,6 +24,11 @@ You need **Node.js 20 or newer**.
      opened. `http://localhost:3000` is fine while testing on your own computer.
    - Dashboard (optional): see [The dashboard](#the-dashboard) below.
 4. **Register commands**: `npm run deploy` (again whenever you change a command).
+   With `DISCORD_GUILD_ID` set, commands go to that one server and appear
+   instantly; without it they go to every server, which can take a while.
+   Either way the script empties the other list, because a command in both
+   shows up twice. If you still see doubles, run `npm run commands:clear`
+   then `npm run deploy`.
 5. **Run**: `npm start`, then open `PUBLIC_URL/invite` (for example
    `http://localhost:3000/invite`) and pick your server to add the bot.
 
