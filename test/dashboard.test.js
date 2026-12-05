@@ -21,6 +21,7 @@ function setup({ userId = 'u1' } = {}) {
   };
   const oauth = {
     authorizeUrl: (state) => `https://discord.example/authorize?state=${state}`,
+    installUrl: (state, guildId) => `https://discord.example/install?state=${state}&guild=${guildId ?? ''}`,
     login: async () => ({ user: { id: userId, username: `user-${userId}` }, guildIds: ['g1', 'g2', 'g-not-bot'] }),
   };
   // Like the real MongoDB store, but in memory. Uses the real encryption.
@@ -236,5 +237,36 @@ test('one-time key link refuses a different Discord user', async () => {
     assert.strictEqual((await b.page(`/key/${token}`)).status, 403);
     assert.strictEqual((await b.post(`/key/${token}`)).status, 403);
     assert.ok(keys.peekKeyDelivery(repo, token));
+  } finally { b.close(); }
+});
+
+test('add to server: install link logs you in and shows the new server', async () => {
+  const { app } = setup();
+  const b = await browser(app);
+  try {
+    assert.match((await b.get('/')).text, /href="\/invite"/, 'landing page offers the install link');
+    const r = await b.get('/invite?guild=123456789012345678');
+    assert.strictEqual(r.status, 302);
+    const url = new URL(r.location);
+    assert.strictEqual(url.searchParams.get('guild'), '123456789012345678');
+    const state = url.searchParams.get('state');
+    // Discord comes back with the new server's ID; the bot hasn't seen it yet (g-not-bot).
+    const back = await b.get(`/auth/callback?code=abc&state=${state}&guild_id=g-not-bot&permissions=68608`);
+    assert.strictEqual(back.status, 303);
+    assert.strictEqual(back.location, '/');
+    assert.match((await b.page('/')).text, /fixerupper has joined your server/);
+  } finally { b.close(); }
+});
+
+test('add to server: cancelling on Discord is handled kindly', async () => {
+  const { app } = setup();
+  const b = await browser(app);
+  try {
+    const state = new URL((await b.get('/invite')).location).searchParams.get('state');
+    const back = await b.get(`/auth/callback?error=access_denied&state=${state}`);
+    assert.strictEqual(back.status, 303);
+    assert.match((await b.page('/')).text, /you cancelled on Discord/);
+    // A forged cancel (wrong state) is still refused.
+    assert.strictEqual((await b.get('/auth/callback?error=access_denied&state=forged')).status, 400);
   } finally { b.close(); }
 });

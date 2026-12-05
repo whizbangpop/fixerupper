@@ -11,9 +11,8 @@ You need **Node.js 20 or newer**.
 1. **Create the bot** at https://discord.com/developers/applications
    - New Application named `fixerupper` (all lowercase), then the **Bot** tab: copy the token (Reset Token).
    - On the same tab, turn on **Message Content Intent** (needed to log messages).
-   - **OAuth2 > URL Generator**: tick `bot` and `applications.commands`, then
-     permissions *View Channels*, *Send Messages*, *Read Message History*.
-     Open the URL to invite the bot to your server.
+   - The bot adds itself to servers through its own install link; see
+     [Install link](#install-link-add-to-server) below once it's running.
 2. **Install**: `npm install`
 3. **Configure**: copy `.env.example` to `.env` and fill it in.
    - `DISCORD_CLIENT_ID` is the Application ID on the General Information page.
@@ -25,7 +24,8 @@ You need **Node.js 20 or newer**.
      opened. `http://localhost:3000` is fine while testing on your own computer.
    - Dashboard (optional): see [The dashboard](#the-dashboard) below.
 4. **Register commands**: `npm run deploy` (again whenever you change a command).
-5. **Run**: `npm start`
+5. **Run**: `npm start`, then open `PUBLIC_URL/invite` (for example
+   `http://localhost:3000/invite`) and pick your server to add the bot.
 
 Backups are optional: without `MONGODB_URI` the bot runs and `/backup` just
 says it isn't set up.
@@ -58,7 +58,26 @@ reaches port `PORT` on the bot's machine (for example through a reverse proxy
 like Caddy, or your host's web service settings). Without the dashboard set up,
 the bot still serves the key links on their own.
 
-## Try it
+## Install link (Add to server)
+
+fixerupper serves its own install link at `PUBLIC_URL/invite`. It sends people
+to Discord with the right permissions already ticked (*View Channels*, *Send
+Messages*, *Read Message History*) and the `bot` and `applications.commands`
+scopes. Add `?guild=` and a server ID to preselect that server.
+
+To make Discord's own **Add App** button (on the bot's profile and in the App
+Directory) use it too, open your app in the Developer Portal, then **Installation**:
+
+1. Under **Installation Contexts**, keep **Guild Install** ticked and untick
+   **User Install** (fixerupper works in servers, not on people's own accounts).
+2. Under **Install Link**, choose **Custom URL** and enter `PUBLIC_URL/invite`,
+   for example `https://fixerupper.example.com/invite`.
+3. Save.
+
+With the dashboard on, the link also logs the person in: after adding the bot
+they land on the dashboard with the new server listed. If they press Cancel on
+Discord, nothing changes. `/about` shows the link too, when `PUBLIC_URL` is set.
+
 
 ```
 /world create name:Eldoria description:A misty port city
@@ -81,6 +100,7 @@ src/crypto.js           encryption (X25519 + AES-256-GCM)
 src/keys.js             per-world keys and one-time links
 src/web/keyServer.js    the one-time link page, used when the dashboard is off
 src/dashboard/          the web dashboard (Express): app.js routes, views.js pages
+src/install.js          the "Add to server" link (/invite)
 src/backup.js           MongoDB backup store
 test/                   npm test
 ```

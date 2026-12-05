@@ -132,20 +132,42 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
     res.redirect(oauth.authorizeUrl(state));
   });
 
+  // "Add to server". The Developer Portal's Custom URL install link points here
+  // (Installation > Install Link > Custom URL = PUBLIC_URL/invite). It adds the bot
+  // and logs the person in at the same time. ?guild=<server ID> preselects a server.
+  app.get('/invite', (req, res) => {
+    const state = crypto.randomBytes(18).toString('base64url');
+    req.session.oauthState = state;
+    res.redirect(oauth.installUrl(state, typeof req.query.guild === 'string' ? req.query.guild : undefined));
+  });
+
   app.get('/auth/callback', async (req, res) => {
-    const { code, state } = req.query;
-    if (!code || !state || state !== req.session.oauthState) {
+    const { code, state, error } = req.query;
+    const expected = req.session.oauthState;
+    // Pressing "Cancel" on Discord's page comes back with ?error=access_denied.
+    if (error && state && state === expected) {
+      req.session.oauthState = null;
+      return res.flashTo('/', 'error', 'Nothing was changed: you cancelled on Discord.');
+    }
+    if (!code || !state || state !== expected) {
       throw new HttpError(400, 'Login link was stale. Please try logging in again.');
     }
     const { user, guildIds } = await oauth.login(String(code));
     const botGuilds = new Set(bot.guilds().map((g) => g.id));
+    // After an install, Discord adds ?guild_id=. The bot may not have heard about
+    // its new server yet, so keep that one even if it isn't in the list above.
+    const added = typeof req.query.guild_id === 'string' && guildIds.includes(req.query.guild_id) ? req.query.guild_id : null;
     const returnTo = req.session.returnTo;
     // Start a fresh session on login, keeping only what we need.
     req.session = {
       user,
-      guildIds: guildIds.filter((id) => botGuilds.has(id)),
+      guildIds: guildIds.filter((id) => botGuilds.has(id) || id === added),
       csrf: crypto.randomBytes(18).toString('base64url'),
     };
+    if (added) {
+      req.session.flash = { kind: 'success', text: 'fixerupper has joined your server. Start a roleplay there with /world create.' };
+      return res.redirect(303, '/');
+    }
     const safe = typeof returnTo === 'string' && returnTo.startsWith('/') && !returnTo.startsWith('//');
     res.redirect(safe ? returnTo : '/');
   });

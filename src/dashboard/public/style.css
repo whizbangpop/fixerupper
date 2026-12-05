@@ -65,7 +65,7 @@ button, .button { font: inherit; font-weight: 700; cursor: pointer; border: 0; b
   background: var(--brand); color: var(--navy); text-decoration: none; display: inline-block; align-self: flex-start; }
 button:hover, .button:hover { filter: brightness(1.08); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
-button.secondary { background: transparent; color: var(--brand); border: 1px solid var(--brand); }
+button.secondary, .button.secondary { background: transparent; color: var(--brand); border: 1px solid var(--brand); }
 button.danger { background: transparent; color: var(--error); border: 1px solid var(--error); }
 button.link { background: none; color: var(--cream); padding: 0; font-weight: 400; }
 button.link:hover { color: var(--brand); }
@@ -76,3 +76,4 @@ button.link:hover { color: var(--brand); }
 
 footer { text-align: center; color: var(--muted); font-size: 0.85rem; padding: 1.5rem; }
 .spaced { margin-top: 1rem; }
+.actions { display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; }
