@@ -130,6 +130,7 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
     if (!/^https:\/\/\S+$/i.test(url) || url.length > 500) throw new HttpError(400, 'The picture must be an https:// link to an image.');
     return url;
   }
+  const canDeleteWorld = async (world, userId) => world.created_by === userId || bot.canManage(world.guild_id, userId);
   const canManageChannels = async (world, userId) => world.created_by === userId || bot.canManageChannels(world.guild_id, userId);
 
   // ---------- Logging in and out ----------
@@ -201,7 +202,8 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
   app.get('/worlds/:id', requireLogin, async (req, res) => {
     const { world, server } = loadWorld(req, req.params.id);
     const userId = req.user.id;
-    const [allowed, manageChannels] = await Promise.all([canBackUp(world, userId), canManageChannels(world, userId)]);
+    const [allowed, manageChannels, canDelete] = await Promise.all([
+      canBackUp(world, userId), canManageChannels(world, userId), canDeleteWorld(world, userId)]);
     let list = [];
     if (backups) {
       try {
@@ -217,6 +219,7 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
       activeId: repo.getActiveCharacter(world.id, userId)?.id,
       channels: repo.listWorldChannels(world.id),
       canManageChannels: manageChannels,
+      canDelete,
       messageCount: repo.countMessages(world.id),
       backups: { enabled: Boolean(backups), list },
       canBackUp: allowed,
@@ -306,6 +309,27 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
     if (req.body.confirm !== 'yes') return res.flashTo(`/worlds/${world.id}`, 'error', 'Tick the box to confirm you want to delete the channel.');
     await channelChange(res, world, () => bot.deleteChannel(world, String(req.params.channelId)),
       (c) => `Deleted #${c.name}. Its story is still in the world's log.`);
+  });
+
+  // Deleting a world: the creator or someone with Manage Server, after typing its name.
+  app.post('/worlds/:id/delete', requireLogin, async (req, res) => {
+    const { world } = loadWorld(req, req.params.id);
+    if (!(await canDeleteWorld(world, req.user.id))) {
+      throw new HttpError(403, "Only the world's creator, or someone with Manage Server, can delete it.");
+    }
+    if (String(req.body.confirmName ?? '').trim() !== world.name) {
+      return res.flashTo(`/worlds/${world.id}`, 'error', `Nothing was deleted: type the world's name exactly (${world.name}) to confirm.`);
+    }
+    const keepChannels = req.body.keepChannels === 'yes';
+    try {
+      await bot.deleteWorld(world, { keepChannels });
+    } catch (err) {
+      console.error('Dashboard world delete failed:', err.message);
+      return res.flashTo(`/worlds/${world.id}`, 'error', `Couldn't delete it: ${err.message}. Nothing was removed; check fixerupper has Manage Channels.`);
+    }
+    res.flashTo('/', 'success', keepChannels
+      ? `Deleted ${world.name}. Its channels are still in Discord as ordinary channels.`
+      : `Deleted ${world.name} and its channels.`);
   });
 
   // ---------- Backups and restore ----------

@@ -46,6 +46,8 @@ function botFromClient(client, repo) {
     addChannel: (world, name) => worldChannels.addChannel(guildOf(world.guild_id), repo, world, name),
     renameChannel: (world, channelId, name) => worldChannels.renameChannel(guildOf(world.guild_id), repo, world, channelId, name),
     deleteChannel: (world, channelId) => worldChannels.deleteChannel(guildOf(world.guild_id), repo, world, channelId),
+    // If the bot has left the server, there's nothing to tidy in Discord: just forget the world.
+    deleteWorld: (world, opts) => worldChannels.deleteWorld(client.guilds.cache.get(world.guild_id), repo, world, opts),
     restoreWorld: (guildId, snapshot, opts) => worldChannels.restoreWorld(guildOf(guildId), repo, snapshot, opts),
     guilds: () => [...client.guilds.cache.values()].map((g) => ({ id: g.id, name: g.name })),
     canManage: (guildId, userId) => hasPermission(guildId, userId, PermissionFlagsBits.ManageGuild),

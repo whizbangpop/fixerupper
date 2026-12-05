@@ -6,6 +6,11 @@ const { ChannelType, PermissionFlagsBits } = require('discord.js');
 
 const TEXT_TYPES = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
 
+// Who may delete a whole world: its creator, or anyone with Manage Server.
+function canDeleteWorld(world, userId, memberPermissions) {
+  return world.created_by === userId || Boolean(memberPermissions?.has(PermissionFlagsBits.ManageGuild));
+}
+
 // Who may add, rename or delete a world's channels: its creator, or anyone with Manage Channels.
 function canManageWorld(world, userId, memberPermissions) {
   return world.created_by === userId || Boolean(memberPermissions?.has(PermissionFlagsBits.ManageChannels));
@@ -99,6 +104,25 @@ async function restoreWorld(guild, repo, snapshot, { name, restoredBy }) {
   }
 }
 
+// Deletes a world. With keepChannels, its category and channels stay in Discord as
+// ordinary channels; otherwise they're deleted first. If Discord refuses partway,
+// nothing is removed from fixerupper, so it can be tried again.
+// Backups are kept: they can still be restored with the world's key.
+async function deleteWorld(guild, repo, world, { keepChannels = false } = {}) {
+  let deleted = 0;
+  if (!keepChannels && world.category_id && guild) {
+    const inside = [...guild.channels.cache.values()].filter((c) => c.parentId === world.category_id);
+    for (const channel of inside) {
+      await channel.delete(`fixerupper world "${world.name}" deleted`);
+      deleted += 1;
+    }
+    const category = guild.channels.cache.get(world.category_id);
+    if (category) await category.delete(`fixerupper world "${world.name}" deleted`);
+  }
+  repo.deleteWorld(world.id);
+  return { deletedChannels: deleted };
+}
+
 // Keeps the saved channel list in step when people change channels in Discord itself.
 function syncChannel(repo, channel) {
   if (channel.type === ChannelType.GuildCategory) return;
@@ -117,7 +141,7 @@ function forgetChannel(repo, channel) {
 }
 
 module.exports = {
-  canManageWorld, cleanChannelName, worldForChannel,
+  canManageWorld, canDeleteWorld, deleteWorld, cleanChannelName, worldForChannel,
   createWorldInDiscord, addChannel, renameChannel, deleteChannel, rebuildWorld, restoreWorld,
   syncChannel, forgetChannel,
 };

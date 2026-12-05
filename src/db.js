@@ -147,6 +147,11 @@ function createRepo(db) {
     listWorlds(guildId) {
       return db.prepare('SELECT * FROM worlds WHERE guild_id = ? ORDER BY name').all(guildId);
     },
+    // Removes a world and everything saved with it: channels list, characters, log, pending key links.
+    // Backups in MongoDB are separate and are not touched.
+    deleteWorld(worldId) {
+      db.prepare('DELETE FROM worlds WHERE id = ?').run(worldId);
+    },
     setWorldCategory(worldId, categoryId) {
       db.prepare('UPDATE worlds SET category_id = ? WHERE id = ?').run(categoryId, worldId);
     },

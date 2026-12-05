@@ -169,3 +169,68 @@ test('/character use switches character, with suggestions limited to your own', 
   assert.match(bad.replies[0].content, /https/);
   assert.strictEqual(repo.getCharacterByName(w.id, 'Zed'), undefined);
 });
+
+test('/world delete: asks first, then removes the world and, unless kept, its category and channels', async () => {
+  const worldCmd = require('../src/commands/world');
+  const { PermissionFlagsBits } = require('discord.js');
+  const repo = openDatabase(':memory:');
+  const guild = fakeGuild();
+  const keys = require('../src/keys');
+
+  async function makeWorld(name) {
+    const w = repo.createWorld({ guildId: 'g1', name, createdBy: 'u1' });
+    const { category, channel } = await wc.createWorldInDiscord(guild, repo, w, 'docks');
+    await wc.addChannel(guild, repo, repo.getWorldById(w.id), 'market');
+    const mira = repo.createCharacter({ worldId: w.id, ownerId: 'u1', name: 'Mira' });
+    repo.setActiveCharacter(w.id, 'u1', mira.id);
+    repo.logMessage({ worldId: w.id, channelId: channel.id, authorId: 'u1', characterId: mira.id, content: 'Ahoy' });
+    keys.issueWorldKey(repo, w.id, 'u1');
+    return { w: repo.getWorldById(w.id), category, channel };
+  }
+  const outside = await guild.channels.create({ name: 'general', type: ChannelType.GuildText });
+  const backups = { list: async () => [] };
+
+  // Someone who isn't the creator and lacks Manage Server is refused.
+  const { w, category } = await makeWorld('Eldoria');
+  const stranger = fakeInteraction({ guild, channel: outside, sub: 'delete', options: { name: 'Eldoria' }, userId: 'u2',
+    permissions: perms(PermissionFlagsBits.ManageChannels) });
+  await worldCmd.execute(stranger, { repo, backups });
+  assert.match(stranger.replies[0].content, /creator, or someone with Manage Server/);
+
+  const ask = fakeInteraction({ guild, channel: outside, sub: 'delete', options: { name: 'Eldoria' } });
+  await worldCmd.execute(ask, { repo, backups });
+  assert.match(ask.replies[0].content, /no backup/);
+  const [all, keep, cancel] = ask.replies[0].components[0].toJSON().components;
+  assert.ok(repo.getWorldById(w.id), 'nothing deleted before a button is pressed');
+
+  const updates = [];
+  const press = (customId, userId = 'u1') => ({ ...fakeInteraction({ guild, channel: outside, userId }), customId,
+    update: async (m) => updates.push(m), editReply: async (m) => updates.push(m) });
+
+  await worldCmd.handleComponent(press(cancel.custom_id), { repo });
+  assert.ok(repo.getWorldById(w.id));
+
+  await worldCmd.handleComponent(press(all.custom_id), { repo });
+  assert.strictEqual(repo.getWorldById(w.id), undefined);
+  assert.strictEqual(guild.channels.cache.has(category.id), false, 'category deleted');
+  assert.strictEqual([...guild.channels.cache.values()].filter((c) => c.parentId === category.id).length, 0, 'its channels deleted');
+  assert.ok(guild.channels.cache.has(outside.id), 'other channels untouched');
+  for (const table of ['characters', 'messages', 'world_channels', 'active_characters', 'key_deliveries']) {
+    assert.strictEqual(repo.raw.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, `${table} emptied`);
+  }
+  assert.match(updates.at(-1), /Deleted \*\*Eldoria\*\* and its 2 channels/);
+
+  // Keeping the channels leaves Discord alone.
+  const second = await makeWorld('Frostholm');
+  await worldCmd.handleComponent(press(keep.custom_id.replace(/\d+$/, String(second.w.id))), { repo });
+  assert.strictEqual(repo.getWorldById(second.w.id), undefined);
+  assert.ok(guild.channels.cache.has(second.category.id));
+  assert.ok(guild.channels.cache.has(second.channel.id));
+
+  // If Discord refuses, the world stays in fixerupper.
+  const third = await makeWorld('Ashfall');
+  third.channel.delete = async () => { throw new Error('Missing Permissions'); };
+  await worldCmd.handleComponent(press(all.custom_id.replace(/\d+$/, String(third.w.id))), { repo });
+  assert.ok(repo.getWorldById(third.w.id));
+  assert.match(updates.at(-1), /Nothing was removed/);
+});

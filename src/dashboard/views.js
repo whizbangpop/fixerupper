@@ -120,7 +120,23 @@ function channelRow(c, { world, canManage, csrf }) {
     </details>` : ''}</td></tr>`;
 }
 
-function world({ world, serverName, characters, activeId, channels, canManageChannels, messageCount, backups, canBackUp, isCreator, userId, csrf }) {
+function deleteWorldCard(world, { csrf, hasBackup }) {
+  return `<section class="card danger-zone">
+  <h2>Delete this world</h2>
+  <p>fixerupper forgets its characters and saved story. This can't be undone.
+  ${hasBackup ? 'Backups are kept, so it can be restored later with the world\'s key.'
+    : '<strong>This world has no backup</strong>, so its story will be gone for good.'}</p>
+  <details><summary>Delete ${esc(world.name)}…</summary>
+    <form method="post" action="/worlds/${world.id}/delete" class="stack" autocomplete="off">${csrfField(csrf)}
+      <label>Type the world's name to confirm <input name="confirmName" required placeholder="${esc(world.name)}"></label>
+      <label><input type="checkbox" name="keepChannels" value="yes"> Keep its category and channels in Discord</label>
+      <button class="danger">Delete world</button>
+    </form>
+  </details>
+</section>`;
+}
+
+function world({ world, serverName, characters, activeId, channels, canManageChannels, canDelete, messageCount, backups, canBackUp, isCreator, userId, csrf }) {
   const last = backups.list[0];
   return `<p class="crumbs"><a href="/">Roleplays</a> / ${esc(serverName)}</p>
 <h1>${esc(world.name)}</h1>
@@ -179,7 +195,8 @@ function world({ world, serverName, characters, activeId, channels, canManageCha
       <input name="name" maxlength="100" required placeholder="e.g. the-docks" aria-label="Channel name"><button>Add channel</button>
     </form>
   </details>` : ''}
-</section>`;
+</section>
+${canDelete ? deleteWorldCard(world, { csrf, hasBackup: backups.list.length > 0 }) : ''}`;
 }
 
 function restore({ enabled, backupId, targets, recent, csrf }) {

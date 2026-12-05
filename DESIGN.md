@@ -58,6 +58,7 @@ run in when it's left out.
 | `/world list` | List worlds in the server |
 | `/world info name` | Channels, characters, and who you're playing |
 | `/world newkey name` | New encryption key for a world you created |
+| `/world delete name` | Delete a world, after confirm buttons (creator or Manage Server) |
 | `/channel add name [world]` | Add a channel to a world |
 | `/channel rename name [channel]` | Rename a world channel (default: this one) |
 | `/channel delete [channel]` | Delete a world channel, after a confirm button. Its story stays in the log |
@@ -74,6 +75,23 @@ run in when it's left out.
 | `/about` | What the bot is, with a link to its source code |
 
 Channel changes are for the world's creator or anyone with Manage Channels.
+
+## Deleting a world
+
+`/world delete` (or the dashboard, where you type the world's name to confirm)
+is for the world's creator or anyone with Manage Server. It always shows what
+will go and offers two choices:
+
+- **Delete world and channels**: deletes the category and every channel in it
+  from Discord, then the world.
+- **Delete world, keep channels**: leaves the category and channels in Discord
+  as ordinary channels, and only fixerupper forgets the world.
+
+Either way fixerupper forgets the world's characters, saved log and any unused
+key link. **Backups in MongoDB are kept**, so the world can still be restored
+later with its key; the confirmation warns when a world has never been backed
+up. If Discord refuses to delete a channel partway, the world isn't removed
+from fixerupper, so it can be tried again.
 
 ## Permissions the bot needs
 
