@@ -3,11 +3,16 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { openDatabase } = require('../src/db');
 const { createApp } = require('../src/dashboard/app');
+const keys = require('../src/keys');
+const { decryptBackup, aadFor } = require('../src/backup');
+const { sealForPublicKey } = require('../src/crypto');
 
 function setup({ userId = 'u1' } = {}) {
   const repo = openDatabase(':memory:');
   const world = repo.createWorld({ guildId: 'g1', name: 'Eldoria', description: 'Misty <b>port</b>', createdBy: 'u1' });
   repo.createWorld({ guildId: 'g3', name: 'Secret', createdBy: 'u9' }); // a server u1 isn't in
+  // The creator's one-time key link, made the same way /world create does.
+  const token = new URL(keys.issueWorldKey(repo, world.id, 'u1').url).pathname.split('/key/')[1];
   const theirs = repo.createCharacter({ worldId: world.id, ownerId: 'u2', name: 'Bram' });
 
   const bot = {
@@ -18,12 +23,14 @@ function setup({ userId = 'u1' } = {}) {
     authorizeUrl: (state) => `https://discord.example/authorize?state=${state}`,
     login: async () => ({ user: { id: userId, username: `user-${userId}` }, guildIds: ['g1', 'g2', 'g-not-bot'] }),
   };
+  // Like the real MongoDB store, but in memory. Uses the real encryption.
   const stored = [];
   const backups = {
     async create(r, w, by) {
       const snap = r.exportWorld(w.id);
       const doc = { _id: String(stored.length).padStart(24, 'a'), guildId: w.guild_id, worldName: w.name, createdBy: by,
-        createdAt: new Date(), counts: { characters: snap.characters.length, sessions: 0, messages: 0 }, snap };
+        createdAt: new Date(), counts: { characters: snap.characters.length, sessions: 0, messages: 0 },
+        payload: sealForPublicKey(snap, w.public_key, aadFor(w.key_id)) };
       stored.push(doc);
       return doc;
     },
@@ -33,17 +40,15 @@ function setup({ userId = 'u1' } = {}) {
     async loadById(id, privateKey) {
       const doc = stored.find((d) => d._id === id);
       if (!doc) throw new Error('No backup with that ID.');
-      if (privateKey !== 'fxu1_right') throw new Error('That key does not open this backup.');
-      return { doc, snapshot: doc.snap };
+      try {
+        return { doc, snapshot: decryptBackup(doc, privateKey) };
+      } catch {
+        throw new Error('Could not decrypt that backup with this key.');
+      }
     },
   };
-  const deliveries = new Map([['tok123', { worldId: world.id, userId: 'u1', privateKey: 'fxu1_right' }]]);
-  const keys = {
-    peekKeyDelivery: (r, t) => (deliveries.has(t) ? { worldId: deliveries.get(t).worldId, userId: deliveries.get(t).userId } : null),
-    claimKeyDelivery: (r, t) => { const d = deliveries.get(t); deliveries.delete(t); return d ?? null; },
-  };
   const app = createApp({ repo, backups, bot, oauth, keys, config: { publicUrl: 'http://localhost', sessionSecret: 'x'.repeat(32) } });
-  return { app, repo, world, theirs, stored, deliveries };
+  return { app, repo, world: repo.getWorldById(world.id), theirs, stored, token };
 }
 
 // A tiny browser: keeps cookies, doesn't follow redirects.
@@ -137,7 +142,8 @@ test('login, see your roleplays, manage characters', async () => {
 });
 
 test('backups: creator can back up; restore into a managed server with the key', async () => {
-  const { app, repo, world, stored } = setup();
+  const { app, repo, world, stored, token } = setup();
+  const { privateKey } = keys.claimKeyDelivery(repo, token);
   const b = await browser(app);
   try {
     await b.login();
@@ -151,17 +157,41 @@ test('backups: creator can back up; restore into a managed server with the key',
     assert.match(form.text, /New Home/, 'server you manage is a restore target');
     assert.doesNotMatch(form.text, /<option value="g1"/, 'server you do not manage is not');
 
-    const bad = await b.post('/restore', { backupId: stored[0]._id, privateKey: 'fxu1_wrong', guildId: 'g2' });
+    const other = require('../src/crypto').generateKeyPair().privateKey;
+    const bad = await b.post('/restore', { backupId: stored[0]._id, privateKey: other, guildId: 'g2' });
     assert.strictEqual(bad.status, 303);
-    assert.match((await b.page(bad.location)).text, /does not open this backup/);
-    assert.strictEqual((await b.post('/restore', { backupId: stored[0]._id, privateKey: 'fxu1_right', guildId: 'g1' })).status, 403);
+    assert.match((await b.page(bad.location)).text, /Couldn&#39;t restore/);
+    assert.strictEqual(repo.listWorlds('g2').length, 0);
+    assert.strictEqual((await b.post('/restore', { backupId: stored[0]._id, privateKey, guildId: 'g1' })).status, 403);
 
-    const ok = await b.post('/restore', { backupId: stored[0]._id, privateKey: 'fxu1_right', guildId: 'g2', name: 'Eldoria Again' });
+    const ok = await b.post('/restore', { backupId: stored[0]._id, privateKey, guildId: 'g2', name: 'Eldoria Again' });
     assert.strictEqual(ok.status, 303);
     const restored = repo.getWorldByName('g2', 'Eldoria Again');
     assert.ok(restored);
     assert.strictEqual(repo.listCharacters(restored.id)[0].name, 'Bram');
+    assert.strictEqual(restored.key_id, world.key_id, 'restored world keeps the same key');
   } finally { b.close(); }
+});
+
+test('creator can make a new key from the dashboard; others cannot', async () => {
+  const { app, repo, world } = setup();
+  const b = await browser(app);
+  try {
+    await b.login();
+    assert.match((await b.page(`/worlds/${world.id}`)).text, /Make a new key/);
+    const r = await b.post(`/worlds/${world.id}/newkey`);
+    assert.strictEqual(r.status, 303);
+    assert.match(r.location, /^\/key\/[A-Za-z0-9_-]+$/);
+    assert.notStrictEqual(repo.getWorldById(world.id).key_id, world.key_id);
+    assert.match((await b.page(r.location)).text, /Reveal key/);
+  } finally { b.close(); }
+  const other = setup({ userId: 'u2' });
+  const b2 = await browser(other.app);
+  try {
+    await b2.login();
+    assert.doesNotMatch((await b2.page(`/worlds/${other.world.id}`)).text, /Make a new key/);
+    assert.strictEqual((await b2.post(`/worlds/${other.world.id}/newkey`)).status, 403);
+  } finally { b2.close(); }
 });
 
 test('non-creator without Manage Server cannot back up', async () => {
@@ -177,34 +207,34 @@ test('non-creator without Manage Server cannot back up', async () => {
 });
 
 test('one-time key link: preview-safe GET, login as the right user, shown once', async () => {
-  const { app, deliveries } = setup();
+  const { app, repo, token } = setup();
   const b = await browser(app);
   try {
     // A link preview (logged out GET) does not use up the link.
-    assert.match((await b.get('/key/tok123')).text, /Log in with the Discord account/);
-    assert.ok(deliveries.has('tok123'));
+    assert.match((await b.get(`/key/${token}`)).text, /Log in with the Discord account/);
+    assert.ok(keys.peekKeyDelivery(repo, token));
 
     const back = await b.login();
-    assert.strictEqual(back.location, '/key/tok123', 'login returns you to the key page');
-    const ready = await b.page('/key/tok123');
+    assert.strictEqual(back.location, `/key/${token}`, 'login returns you to the key page');
+    const ready = await b.page(`/key/${token}`);
     assert.match(ready.text, /Reveal key/);
-    assert.ok(deliveries.has('tok123'), 'viewing does not use it up');
+    assert.ok(keys.peekKeyDelivery(repo, token), 'viewing does not use it up');
 
-    const shown = await b.post('/key/tok123');
-    assert.match(shown.text, /fxu1_right/);
+    const shown = await b.post(`/key/${token}`);
+    assert.match(shown.text, /fxu1_[A-Za-z0-9_-]{20,}/);
     assert.match(shown.text, /Save this now/);
-    assert.strictEqual((await b.get('/key/tok123')).status, 410, 'second visit: gone');
-    assert.strictEqual((await b.post('/key/tok123')).status, 410);
+    assert.strictEqual((await b.get(`/key/${token}`)).status, 410, 'second visit: gone');
+    assert.strictEqual((await b.post(`/key/${token}`)).status, 410);
   } finally { b.close(); }
 });
 
 test('one-time key link refuses a different Discord user', async () => {
-  const { app, deliveries } = setup({ userId: 'u2' });
+  const { app, repo, token } = setup({ userId: 'u2' });
   const b = await browser(app);
   try {
     await b.login();
-    assert.strictEqual((await b.page('/key/tok123')).status, 403);
-    assert.strictEqual((await b.post('/key/tok123')).status, 403);
-    assert.ok(deliveries.has('tok123'));
+    assert.strictEqual((await b.page(`/key/${token}`)).status, 403);
+    assert.strictEqual((await b.post(`/key/${token}`)).status, 403);
+    assert.ok(keys.peekKeyDelivery(repo, token));
   } finally { b.close(); }
 });

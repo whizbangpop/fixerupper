@@ -78,5 +78,28 @@ keeps the same key. The ciphertext is tied to the key, not the server, so a
 backup can be restored into a different server.
 
 Code: `src/crypto.js` (the maths), `src/keys.js` (keys and one-time links,
-shared with the dashboard), `src/web/keyServer.js` (the link page),
+shared with the dashboard), `src/web/keyServer.js` (the link page when the dashboard is off),
 `src/backup.js` (MongoDB).
+
+## Web dashboard
+
+An Express app in `src/dashboard/`, running in the same Node process as the
+bot, so it reads the same SQLite file and uses the same backup store. It is
+off unless `PUBLIC_URL`, `DISCORD_CLIENT_SECRET` and `SESSION_SECRET` are set;
+then it takes over `PORT` from the small key-link server.
+
+- **Login**: Discord OAuth2 with the `identify` and `guilds` scopes. We keep
+  the user's ID and name, plus the IDs of servers they share with the bot, in a
+  signed cookie (`SESSION_SECRET`). The Discord access token is used once at
+  login and then thrown away. Server membership refreshes at each login.
+- **Who sees what**: a world is visible if you're in its server. You can edit
+  only your own characters. Backing up needs the world's creator or Manage
+  Server (checked live through the bot). Restoring needs Manage Server in the
+  *target* server plus the world's private key; having the key is the proof,
+  so the backup is looked up by ID from any server (`backups.loadById`).
+- **Key links**: `GET /key/:token` never uses the link up (Discord previews
+  links); the "Reveal key" `POST` does. The dashboard also requires you to be
+  logged in as the person the link was sent to. The creator can make a new key
+  from the world page, the same as `/world newkey`.
+- **Safety**: every form has a CSRF token, all user text is HTML-escaped, and
+  pages send a strict Content-Security-Policy with no scripts at all.

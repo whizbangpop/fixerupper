@@ -10,7 +10,7 @@ function dashboardConfig(env = process.env) {
   const missing = NEEDED.filter((name) => !env[name]);
   if (missing.length) return { enabled: false, missing };
   if (env.SESSION_SECRET.length < 32) {
-    throw new Error('SESSION_SECRET must be at least 32 characters. Generate one with: npm run genkey');
+    throw new Error('SESSION_SECRET must be at least 32 characters. Generate one with: npm run secret');
   }
   return {
     enabled: true,
@@ -18,7 +18,7 @@ function dashboardConfig(env = process.env) {
     sessionSecret: env.SESSION_SECRET,
     clientId: env.DISCORD_CLIENT_ID,
     clientSecret: env.DISCORD_CLIENT_SECRET,
-    port: Number(env.DASHBOARD_PORT || 3000),
+    port: Number(env.PORT || 3000),
   };
 }
 

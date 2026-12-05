@@ -83,7 +83,7 @@ function characterRow(c, { userId, activeId, csrf }) {
   const mine = c.owner_id === userId;
   return `<li class="character${mine ? ' mine' : ''}">
   <div><strong>${esc(c.name)}</strong>${c.id === activeId ? ' <span class="pill">playing</span>' : ''}
-    <span class="muted">${mine ? 'yours' : `&lt;@${esc(c.owner_id)}&gt;`}</span>
+    <span class="muted">${mine ? 'yours' : 'another player'}</span>
     ${c.bio ? `<p>${esc(c.bio)}</p>` : ''}</div>
   ${mine ? `<details><summary>Edit</summary>
     <form method="post" action="/characters/${c.id}/edit" class="stack">${csrfField(csrf)}
@@ -99,7 +99,7 @@ function characterRow(c, { userId, activeId, csrf }) {
 </li>`;
 }
 
-function world({ world, serverName, characters, activeId, sessions, backups, canBackUp, userId, csrf }) {
+function world({ world, serverName, characters, activeId, sessions, backups, canBackUp, isCreator, userId, csrf }) {
   const last = backups.list[0];
   return `<p class="crumbs"><a href="/">Roleplays</a> / ${esc(serverName)}</p>
 <h1>${esc(world.name)}</h1>
@@ -111,8 +111,15 @@ function world({ world, serverName, characters, activeId, sessions, backups, can
     : last ? `<p>Last backup: <strong>${esc(when(last.createdAt))}</strong>
         (${last.counts.characters} characters, ${last.counts.sessions} sessions, ${last.counts.messages} messages)</p>`
       : '<p class="warn">This world has never been backed up.</p>'}
-  ${canBackUp && backups.enabled ? `
-    <form method="post" action="/worlds/${world.id}/backups">${csrfField(csrf)}<button>Back up now</button></form>
+  ${!world.public_key ? '<p class="warn">This world has no encryption key yet, so it can\'t be backed up.</p>'
+    : `<p class="muted">Encryption key ID: <code>${esc(world.key_id)}</code></p>`}
+  ${isCreator ? `<details><summary>${world.public_key ? 'Lost your key? Make a new one' : 'Make an encryption key'}</summary>
+    <p>You'll get a one-time link to your new private key. New backups use the new key;
+    ${world.public_key ? '<strong>older backups still need the old key</strong>.' : 'keep it somewhere safe.'}</p>
+    <form method="post" action="/worlds/${world.id}/newkey">${csrfField(csrf)}<button class="secondary">Make a new key</button></form>
+  </details>` : ''}
+  ${canBackUp && backups.enabled && world.public_key ? `
+    <form method="post" action="/worlds/${world.id}/backups" class="spaced">${csrfField(csrf)}<button>Back up now</button></form>
     ${backups.list.length ? `<table>
       <thead><tr><th>When</th><th>Messages</th><th>Backup ID</th><th></th></tr></thead>
       <tbody>${backups.list.map((b) => `<tr>

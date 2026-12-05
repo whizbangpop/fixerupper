@@ -3,6 +3,8 @@ const config = require('./config');
 const { openDatabase } = require('./db');
 const { createBackupStore } = require('./backup');
 const { createKeyServer } = require('./web/keyServer');
+const { startDashboard } = require('./dashboard');
+const keys = require('./keys');
 const commands = require('./commands');
 
 const repo = openDatabase(config.databasePath);
@@ -15,10 +17,6 @@ if (process.env.MONGODB_URI) {
   console.warn('Backups disabled: set MONGODB_URI in .env to enable /backup.');
 }
 
-// Serves the one-time links that hand each world's key to its creator.
-const port = Number(process.env.PORT || 3000);
-const keyServer = createKeyServer(repo).listen(port, () => console.log(`Key links served on port ${port}`));
-
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -28,6 +26,12 @@ const client = new Client({
     GatewayIntentBits.MessageContent,
   ],
 });
+
+// The web server. If the dashboard is set up in .env it serves the whole dashboard,
+// including the one-time key links. If not, a tiny server handles just the key links,
+// so new worlds can still get their keys.
+const webServer = startDashboard({ client, repo, backups, keys })
+  ?? createKeyServer(repo).listen(Number(process.env.PORT || 3000), () => console.log(`Key links served on port ${process.env.PORT || 3000}`));
 
 const byName = new Map(commands.map((c) => [c.data.name, c]));
 
@@ -72,7 +76,7 @@ client.on(Events.MessageCreate, (message) => {
 
 async function shutdown() {
   console.log('Shutting down...');
-  keyServer.close();
+  webServer.close();
   await client.destroy();
   if (backups) await backups.close();
   repo.raw.close();

@@ -25,7 +25,7 @@ class HttpError extends Error {
  * @param {object|null} deps.backups  the backup store from src/backup.js, or null if backups are off
  * @param {object} deps.bot       { guilds(): [{id, name}], canManage(guildId, userId): Promise<boolean> }
  * @param {object} deps.oauth     from discord-oauth.js
- * @param {object|null} deps.keys src/keys.js (one-time key links), or null
+ * @param {object} deps.keys    src/keys.js (per-world keys and one-time links)
  * @param {object} deps.config    { publicUrl, sessionSecret }
  */
 function createApp({ repo, backups, bot, oauth, keys, config }) {
@@ -188,6 +188,7 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
       sessions: repo.listSessions(world.id).slice(0, 20),
       backups: { enabled: Boolean(backups), list },
       canBackUp: allowed,
+      isCreator: world.created_by === userId,
       userId,
       csrf: req.session.csrf,
     }));
@@ -242,6 +243,14 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
       console.error('Dashboard backup failed:', err);
       res.flashTo(back, 'error', `Backup failed: ${err.message}`);
     }
+  });
+
+  // Same as /world newkey: only the creator, and they're sent straight to the one-time link.
+  app.post('/worlds/:id/newkey', requireLogin, (req, res) => {
+    const { world } = loadWorld(req, req.params.id);
+    if (world.created_by !== req.user.id) throw new HttpError(403, 'Only the person who created this world can change its key.');
+    const { url } = keys.issueWorldKey(repo, world.id, req.user.id);
+    res.redirect(303, new URL(url).pathname);
   });
 
   // Servers where this person may restore into: the bot is there and they have Manage Server.
@@ -304,7 +313,7 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
   };
 
   app.get('/key/:token', noStore, (req, res) => {
-    const pending = keys?.peekKeyDelivery(repo, req.params.token);
+    const pending = keys.peekKeyDelivery(repo, req.params.token);
     const csrf = req.session.csrf;
     if (!pending) return res.page('Key link', views.keyPage({ state: 'gone' }), 410);
     if (!req.user) {
@@ -317,7 +326,7 @@ function createApp({ repo, backups, bot, oauth, keys, config }) {
   });
 
   app.post('/key/:token', noStore, requireLogin, (req, res) => {
-    const pending = keys?.peekKeyDelivery(repo, req.params.token);
+    const pending = keys.peekKeyDelivery(repo, req.params.token);
     if (!pending) return res.page('Key link', views.keyPage({ state: 'gone' }), 410);
     if (req.user.id !== pending.userId) return res.page('Key link', views.keyPage({ state: 'wrong-user' }), 403);
     const claimed = keys.claimKeyDelivery(repo, req.params.token);

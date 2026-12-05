@@ -23,6 +23,7 @@ You need **Node.js 20 or newer**.
      works).
    - `PUBLIC_URL`: the web address where the bot's one-time key links can be
      opened. `http://localhost:3000` is fine while testing on your own computer.
+   - Dashboard (optional): see [The dashboard](#the-dashboard) below.
 4. **Register commands**: `npm run deploy` (again whenever you change a command).
 5. **Run**: `npm start`
 
@@ -32,6 +33,30 @@ says it isn't set up.
 Each world gets its own encryption key. Its creator receives it once, through
 a private one-time link, and fixerupper keeps no copy. See
 [DESIGN.md](DESIGN.md#encryption-keys-one-per-world).
+
+## The dashboard
+
+A website where people log in with their Discord account and can:
+
+- see every roleplay (world) in the servers they share with fixerupper, and which ones they have characters in
+- see when each world was last backed up, and back up now (world creator or Manage Server)
+- create, edit, switch and delete their own characters
+- restore a backup into **any** server where they have Manage Server, by pasting the world's key
+- open the one-time key links (they must be logged in as the person the link was sent to)
+
+To turn it on:
+
+1. In the Developer Portal, open your app, then **OAuth2**:
+   - copy the **Client Secret** into `DISCORD_CLIENT_SECRET` in `.env`;
+   - under **Redirects**, add `PUBLIC_URL` followed by `/auth/callback`,
+     for example `http://localhost:3000/auth/callback`.
+2. Run `npm run secret` and paste the result into `SESSION_SECRET`.
+3. `npm start`, then open `PUBLIC_URL` in your browser.
+
+For other people to use it, `PUBLIC_URL` must be an `https://` address that
+reaches port `PORT` on the bot's machine (for example through a reverse proxy
+like Caddy, or your host's web service settings). Without the dashboard set up,
+the bot still serves the key links on their own.
 
 ## Try it
 
@@ -54,7 +79,8 @@ src/commands/           one file per slash command
 src/db.js               SQLite tables and queries
 src/crypto.js           encryption (X25519 + AES-256-GCM)
 src/keys.js             per-world keys and one-time links
-src/web/keyServer.js    the one-time link page
+src/web/keyServer.js    the one-time link page, used when the dashboard is off
+src/dashboard/          the web dashboard (Express): app.js routes, views.js pages
 src/backup.js           MongoDB backup store
 test/                   npm test
 ```

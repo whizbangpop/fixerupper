@@ -75,3 +75,4 @@ button.link:hover { color: var(--brand); }
 .flash.error { border-color: var(--error); }
 
 footer { text-align: center; color: var(--muted); font-size: 0.85rem; padding: 1.5rem; }
+.spaced { margin-top: 1rem; }
